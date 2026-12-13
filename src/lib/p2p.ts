@@ -1,0 +1,160 @@
+import type { CustodyState, Telemetry } from "./sim";
+
+export type PeerPacket = {
+  senderId: string;
+  scenario: string;
+  custody: CustodyState;
+  coherenceScore: number;
+  drift: number;
+  rightEdgeV: Array<number>;
+  leftEdgeV: Array<number>;
+  timestamp: number;
+};
+
+export type TimeSeriesRow = {
+  t_hours: number;
+  scenario: string;
+  custody: CustodyState;
+  drift_Dt: number;
+  fiedler_lambda2: number;
+  lambda2_crit: number;
+  atp_margin: number;
+  h_crit: number;
+  phase_lock_cvm: number;
+  qecc_recoverability: number;
+  horizon_ratio: number;
+  coherence_C: number;
+  mean_V: number;
+  mean_M: number;
+  peer_connected: boolean;
+  sigillum_sha256: string;
+};
+
+export class SheetMeshBridge {
+  readonly nodeId: string;
+  private channel: BroadcastChannel | null = null;
+  private peers = new Map<string, PeerPacket>();
+  private onPeerUpdate: (peers: Array<PeerPacket>) => void;
+
+  constructor(onPeerUpdate: (peers: Array<PeerPacket>) => void) {
+    this.nodeId = `SHEET-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    this.onPeerUpdate = onPeerUpdate;
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      this.channel = new BroadcastChannel("bio-lattice-cuc-32");
+      this.channel.onmessage = (ev: MessageEvent<PeerPacket>) => {
+        const pkt = ev.data;
+        if (!pkt || pkt.senderId === this.nodeId) return;
+        this.peers.set(pkt.senderId, pkt);
+        this.pruneStale();
+      };
+    }
+  }
+
+  broadcast(packet: Omit<PeerPacket, "senderId" | "timestamp">): void {
+    if (!this.channel) return;
+    this.channel.postMessage({
+      ...packet,
+      senderId: this.nodeId,
+      timestamp: Date.now(),
+    });
+    this.pruneStale();
+  }
+
+  getActivePeers(): Array<PeerPacket> {
+    this.pruneStale();
+    return Array.from(this.peers.values());
+  }
+
+  private pruneStale(): void {
+    const cutoff = Date.now() - 2500;
+    for (const [id, pkt] of this.peers.entries()) {
+      if (pkt.timestamp < cutoff) {
+        this.peers.delete(id);
+      }
+    }
+    this.onPeerUpdate(Array.from(this.peers.values()));
+  }
+
+  close(): void {
+    this.channel?.close();
+  }
+}
+
+export class TimeSeriesRecorder {
+  private rows = new Array<TimeSeriesRow>();
+  private maxRows = 5000;
+
+  push(tel: Telemetry, scenario: string, peerConnected: boolean): void {
+    if (this.rows.length >= this.maxRows) {
+      this.rows.shift();
+    }
+    this.rows.push({
+      t_hours: Number(tel.t.toFixed(3)),
+      scenario,
+      custody: tel.custody,
+      drift_Dt: Number(tel.drift.toFixed(6)),
+      fiedler_lambda2: Number(tel.lambda2.toFixed(6)),
+      lambda2_crit: Number(tel.lambda2Crit.toFixed(6)),
+      atp_margin: Number(tel.atpMargin.toFixed(6)),
+      h_crit: Number(tel.hCrit.toFixed(6)),
+      phase_lock_cvm: Number(tel.cvm.toFixed(6)),
+      qecc_recoverability: Number(tel.recoverability.toFixed(4)),
+      horizon_ratio: Number(tel.horizonRatio.toFixed(6)),
+      coherence_C: Number(tel.coherenceScore.toFixed(6)),
+      mean_V: Number(tel.meanV.toFixed(6)),
+      mean_M: Number(tel.meanM.toFixed(6)),
+      peer_connected: peerConnected,
+      sigillum_sha256: tel.capsuleHash ?? "UNSEALED",
+    });
+  }
+
+  count(): number {
+    return this.rows.length;
+  }
+
+  clear(): void {
+    this.rows = new Array<TimeSeriesRow>();
+  }
+
+  downloadJSON(): void {
+    const payload = {
+      schema_version: "1.0.0",
+      kernel: "Lumen-Hoshi-CUC-32",
+      exported_at: new Date().toISOString(),
+      sample_count: this.rows.length,
+      records: this.rows,
+    };
+    triggerDownload(
+      JSON.stringify(payload, null, 2),
+      `bio-lattice-cuc32-${Date.now()}.json`,
+      "application/json",
+    );
+  }
+
+  downloadCSV(): void {
+    if (this.rows.length === 0) return;
+    const headers = Object.keys(this.rows[0]) as Array<keyof TimeSeriesRow>;
+    const lines = new Array<string>();
+    lines.push(headers.join(","));
+    for (const row of this.rows) {
+      lines.push(headers.map((k) => String(row[k])).join(","));
+    }
+    triggerDownload(
+      lines.join("\n"),
+      `bio-lattice-cuc32-${Date.now()}.csv`,
+      "text/csv;charset=utf-8;",
+    );
+  }
+}
+
+function triggerDownload(content: string, filename: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
