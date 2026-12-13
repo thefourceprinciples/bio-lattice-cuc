@@ -222,13 +222,14 @@ export class LatticeSim {
     return { hCrit, lambda2Crit, atpMargin };
   }
   step(dt: number): void {
+    const safeDt = Math.max(0.001, Math.min(0.05, Number.isFinite(dt) ? dt : 0.016));
     const p = this.params;
     const { V, M, target } = this;
     const nextV = new Float64Array(N);
     const nextM = new Float64Array(N);
     const phase = p.omega * this.t;
     const hCircadian = p.h0 + p.amp * Math.cos(phase);
-    const sqDt = Math.sqrt(dt);
+    const sqDt = Math.sqrt(safeDt);
 
     const quarantineBoost =
       p.autoQuarantineClamp && this.custody === "Q_QUARANTINE" ? 0.35 : 0.0;
