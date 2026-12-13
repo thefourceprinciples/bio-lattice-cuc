@@ -1,0 +1,690 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Activity,
+  Check,
+  CircleDot,
+  Copy,
+  Pause,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Spline,
+} from "lucide-react";
+import {
+  COLS,
+  DEFAULT_PARAMS,
+  LatticeSim,
+  ROWS,
+  cellAt,
+  type LatticeParams,
+  type ScenarioId,
+  type Telemetry,
+} from "../lib/sim";
+
+type Tool = "lesion" | "structural" | "regen";
+
+const SCENES: Array<{ id: ScenarioId; label: string; hint: string }> = [
+  { id: "sheet", label: "Quiet sheet", hint: "Uniform hyperpolarized target (-0.95). Seals Q5 SHA-256 capsule." },
+  {
+    id: "wound",
+    label: "Lesion ratchet",
+    hint: "Central depolarized lesion. 24h circadian stochastic resonance ratchets V & M home.",
+  },
+  {
+    id: "domains",
+    label: "Two domains",
+    hint: "Structural (-0.95) and regenerative (+0.95) domains separated by voltage-gated connexins.",
+  },
+  {
+    id: "memory",
+    label: "Epigenetic lag",
+    hint: "Slow chromatin M (+0.92) stays drifted after V* is healthy; bidirectional coupling rewrites M.",
+  },
+  {
+    id: "atp_collapse",
+    label: "ATP collapse",
+    hint: "Mitochondrial pump |h0| < |h_crit| triggers saddle-node collapse into depolarized drift.",
+  },
+];
+
+const EMPTY: Telemetry = {
+  t: 0,
+  drift: 0,
+  lambda2: 0,
+  lambda2Crit: 0.045,
+  hCrit: -0.18,
+  atpMargin: 0.04,
+  cvm: 1,
+  recoverability: 1,
+  horizonRatio: 0,
+  coherenceScore: 1,
+  openFrac: 1,
+  sealed: 0,
+  meanV: -0.95,
+  meanM: -0.95,
+  phase: 0,
+  custody: "Q0_HYPOTHESIS",
+  capsuleHash: null,
+  tripped: false,
+  reason: "Within CUC bounds",
+  activeRunes: new Array(),
+};
+
+export function LatticeBench() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const simRef = useRef<LatticeSim | null>(null);
+  const paramsRef = useRef<LatticeParams>({ ...DEFAULT_PARAMS });
+  const runningRef = useRef(true);
+  const toolRef = useRef<Tool>("lesion");
+  const hist = useRef<Array<{ d: number; l: number }>>(new Array());
+  const [params, setParams] = useState<LatticeParams>({ ...DEFAULT_PARAMS });
+  const [running, setRunning] = useState(true);
+  const [tool, setTool] = useState<Tool>("lesion");
+  const [scene, setScene] = useState<ScenarioId>("wound");
+  const [tel, setTel] = useState<Telemetry>(EMPTY);
+  const [copied, setCopied] = useState(false);
+  const sparkRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    paramsRef.current = params;
+    if (simRef.current) simRef.current.params = params;
+  }, [params]);
+
+  useEffect(() => {
+    runningRef.current = running;
+  }, [running]);
+
+  useEffect(() => {
+    toolRef.current = tool;
+  }, [tool]);
+
+  useEffect(() => {
+    const sim = new LatticeSim(paramsRef.current);
+    sim.load("wound");
+    simRef.current = sim;
+    setTel(sim.sample());
+
+    let raf = 0;
+    let last = performance.now();
+    let ui = 0;
+
+    const draw = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(1, rect.width);
+      const h = Math.max(1, rect.height);
+      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      paint(ctx, sim, w, h);
+    };
+
+    const frame = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      if (runningRef.current) sim.step(Math.min(0.05, dt));
+      draw();
+      ui += dt;
+      if (ui > 0.12) {
+        ui = 0;
+        const sample = sim.sample();
+        hist.current.push({ d: sample.drift, l: sample.lambda2 });
+        if (hist.current.length > 160) hist.current.shift();
+        setTel(sample);
+        paintSpark(sparkRef.current, hist.current, paramsRef.current);
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, new Array());
+  const applyScene = (id: ScenarioId) => {
+    setScene(id);
+    if (simRef.current) {
+      simRef.current.load(id);
+      setParams({ ...simRef.current.params });
+      setTel(simRef.current.sample());
+    }
+    hist.current = new Array();
+  };
+
+  const poke = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    const sim = simRef.current;
+    if (!canvas || !sim) return;
+    const rect = canvas.getBoundingClientRect();
+    const hit = cellAt(clientX - rect.left, clientY - rect.top, rect.width, rect.height);
+    if (!hit) return;
+    const mode = toolRef.current;
+    if (mode === "lesion") sim.lesionDisk(hit.x, hit.y, 1.45, 0.98, 0.85);
+    else if (mode === "structural") sim.paintTarget(hit.x, hit.y, -0.95, 1.3);
+    else sim.paintTarget(hit.x, hit.y, 0.95, 1.3);
+  };
+
+  const exportLedgerPacket = () => {
+    const packet = {
+      schema_version: "1.0.0",
+      kernel: "Lumen-Hoshi-CUC-32",
+      rig_id: "BIO-LATTICE-WEB-V1",
+      scenario: scene,
+      custody_state: tel.custody,
+      sigillum_sha256: tel.capsuleHash,
+      telemetry: {
+        t_hours: Number(tel.t.toFixed(2)),
+        drift_score: Number(tel.drift.toFixed(6)),
+        fiedler_lambda2: Number(tel.lambda2.toFixed(6)),
+        lambda2_crit: Number(tel.lambda2Crit.toFixed(6)),
+        h_crit: Number(tel.hCrit.toFixed(6)),
+        atp_margin: Number(tel.atpMargin.toFixed(6)),
+        cross_layer_cvm: Number(tel.cvm.toFixed(6)),
+        qecc_recoverability: tel.recoverability,
+        horizon_ratio: Number(tel.horizonRatio.toFixed(6)),
+        coherence_score: Number(tel.coherenceScore.toFixed(6)),
+      },
+      active_runes: tel.activeRunes,
+    };
+    navigator.clipboard.writeText(JSON.stringify(packet, null, 2));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const tripped = tel.tripped;
+
+  return (
+    <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-4 px-4 py-4 sm:px-6 sm:py-6">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="font-mono text-xs tracking-[0.22em] text-accent">
+            COHERENCE UNDER CONSTRAINT · MORPHOGENETIC CIRCUIT
+          </p>
+          <h1 className="mt-1 text-2xl font-medium tracking-tight text-fg sm:text-3xl">
+            BIO-LATTICE // CUC-32
+          </h1>
+          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted">
+            Fast-slow bistable bioelectric–epigenetic tissue lattice (Vᵢ, Mᵢ) coupled by voltage-gated connexin
+            gap junctions gᵢⱼ(ΔV), driven by a 24h circadian ATP ratchet and sealed with Web Crypto SHA-256.
+          </p>
+        </div>
+        <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-wrap gap-1.5 rounded-panel border border-line bg-surface px-3 py-2">
+            {tel.activeRunes.map((r) => (
+              <span
+                key={r.id}
+                title={`${r.name} (${r.polarity === 1 ? "+1 Upright" : r.polarity === -1 ? "-1 Merkstave" : "0 Null"})`}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-xs ${
+                  r.polarity === -1
+                    ? "border border-danger/40 bg-danger/20 text-danger"
+                    : r.polarity === 1
+                      ? "border border-accent/30 bg-accent/15 text-accent"
+                      : "border border-line bg-surface-2 text-muted"
+                }`}
+              >
+                <span>{r.glyph}</span>
+                <span>{r.name}</span>
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={exportLedgerPacket}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 font-mono text-xs text-fg hover:border-accent"
+          >
+            {copied ? <Check className="size-3.5 text-accent" /> : <Copy className="size-3.5 text-muted" />}
+            {copied ? "Copied CUC-32 Ledger JSON" : "Copy ClaimLedger JSON"}
+          </button>
+        </div>
+      </header>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-line bg-surface px-3 py-2 font-mono text-xs">
+        <span className="inline-flex items-center gap-2 text-accent">
+          <ShieldCheck className="size-4" />
+          SIGILLUM (ᛪ) SHA-256 CAPSULE:
+        </span>
+        <span className="break-all text-fg">
+          {tel.capsuleHash ? tel.capsuleHash : "UNSEALED — Awaiting Q5_SEALED coherence lock (D(t) ≤ 0.150)"}
+        </span>
+      </div>
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <section className="overflow-hidden rounded-panel border border-line bg-surface">
+          <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
+            <span
+              className={`inline-flex items-center gap-2 rounded-full px-3 py-1 font-mono text-xs ${
+                tripped ? "bg-danger text-fg" : "bg-accent text-accent-ink"
+              }`}
+            >
+              <CircleDot className="size-3.5" aria-hidden />
+              {tel.custody} · {tel.reason}
+            </span>
+            <span className="font-mono text-xs text-muted">
+              C={tel.coherenceScore.toFixed(2)} · t {tel.t.toFixed(1)}h
+            </span>
+            <div className="ml-auto flex gap-2">
+              <button
+                type="button"
+                onClick={() => setRunning((v) => !v)}
+                className="inline-flex h-10 items-center gap-2 rounded-lg bg-accent px-3 text-sm font-medium text-accent-ink"
+              >
+                {running ? <Pause className="size-4" /> : <Play className="size-4" />}
+                {running ? "Pause" : "Run"}
+              </button>
+              <button
+                type="button"
+                onClick={() => applyScene(scene)}
+                className="inline-flex h-10 items-center gap-2 rounded-lg border border-line bg-surface-2 px-3 text-sm text-fg"
+              >
+                <RotateCcw className="size-4" />
+                Reset
+              </button>
+            </div>
+          </div>
+          <canvas
+            ref={canvasRef}
+            className="block h-[min(68vh,640px)] w-full touch-none bg-bg"
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              poke(e.clientX, e.clientY);
+            }}
+            onPointerMove={(e) => {
+              if (e.buttons !== 1) return;
+              poke(e.clientX, e.clientY);
+            }}
+            role="img"
+            aria-label="Bioelectric-epigenetic lattice. Outer ring shows membrane voltage V_i; inner core shows slow epigenetic memory M_i."
+          />
+          <div className="flex flex-wrap items-center gap-3 border-t border-line px-3 py-2 text-xs text-muted">
+            <Legend swatch="bg-accent" label="Hyperpolarized (-V / -M)" />
+            <Legend swatch="bg-warn" label="Depolarized (+V / +M)" />
+            <span className="font-mono">outer ring = Vᵢ · inner core = Mᵢ · edge = gᵢⱼ(ΔV)</span>
+            <span className="ml-auto font-mono">
+              {COLS}×{ROWS} · 4-neighbor
+            </span>
+          </div>
+        </section>
+
+        <aside className="flex flex-col gap-3">
+          <Panel title="CUC & Bifurcation Telemetry">
+            <div className="grid grid-cols-2 gap-2">
+              <Readout
+                label="Spatial Drift D(t)"
+                value={tel.drift.toFixed(3)}
+                note={`gate ≤ ${params.driftGate.toFixed(2)}`}
+                hot={tel.drift > params.driftGate}
+              />
+              <Readout
+                label="Fiedler λ₂(L)"
+                value={tel.lambda2.toFixed(3)}
+                note={`crit ${tel.lambda2Crit.toFixed(3)}`}
+                hot={tel.lambda2 < tel.lambda2Crit && scene !== "domains"}
+              />
+              <Readout
+                label="ATP Margin"
+                value={tel.atpMargin.toFixed(3)}
+                note={`h_crit ${tel.hCrit.toFixed(2)}`}
+                hot={tel.atpMargin < 0}
+              />
+              <Readout
+                label="Phase Lock C_VM"
+                value={tel.cvm.toFixed(2)}
+                note={`QECC R(q) ${tel.recoverability.toFixed(2)}`}
+                hot={tel.cvm < 0.5 || tel.recoverability < params.tauRec}
+              />
+            </div>
+            <canvas ref={sparkRef} className="mt-3 h-16 w-full" aria-hidden />
+            <p className="mt-1 font-mono text-xs text-muted">teal D(t) · amber λ₂ · dashed D_gate</p>
+            <Meter phase={tel.phase} amp={params.amp} />
+          </Panel>
+
+          <Panel title="Morphogenetic Scenarios">
+            <div className="grid grid-cols-2 gap-2">
+              {SCENES.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => applyScene(s.id)}
+                  className={`h-10 rounded-lg border px-2 text-xs font-medium ${
+                    scene === s.id
+                      ? "border-accent bg-accent text-accent-ink"
+                      : "border-line bg-surface-2 text-fg"
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-muted">
+              {SCENES.find((s) => s.id === scene)?.hint}
+            </p>
+          </Panel>
+
+          <Panel title="Interactive Pointer & Breaker">
+            <div className="grid grid-cols-1 gap-1.5">
+              <ToolButton
+                active={tool === "lesion"}
+                onClick={() => setTool("lesion")}
+                icon={<Activity className="size-4" />}
+                label="Lesion brush (depolarize V & M)"
+              />
+              <ToolButton
+                active={tool === "structural"}
+                onClick={() => setTool("structural")}
+                icon={<Spline className="size-4" />}
+                label="Paint structural target (V* = -0.95)"
+              />
+              <ToolButton
+                active={tool === "regen"}
+                onClick={() => setTool("regen")}
+                icon={<Spline className="size-4" />}
+                label="Paint regenerative target (V* = +0.95)"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  setParams({ ...params, autoQuarantineClamp: !params.autoQuarantineClamp })
+                }
+                className={`mt-1 inline-flex h-10 items-center justify-between rounded-lg border px-3 font-mono text-xs ${
+                  params.autoQuarantineClamp
+                    ? "border-accent bg-accent/20 text-accent"
+                    : "border-line bg-surface-2 text-muted"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShieldAlert className="size-4" />
+                  32-Rune Quarantine Clamp
+                </span>
+                <span>{params.autoQuarantineClamp ? "ARMED" : "OFF"}</span>
+              </button>
+            </div>
+          </Panel>
+
+          <Panel title="Biophysical Parameters">
+            <Slider
+              label="ATP Pump Bias h₀"
+              min={-0.5}
+              max={0.0}
+              step={0.01}
+              value={params.h0}
+              onChange={(h0) => setParams({ ...params, h0 })}
+            />
+            <Slider
+              label="Circadian Amplitude A"
+              min={0}
+              max={0.6}
+              step={0.01}
+              value={params.amp}
+              onChange={(amp) => setParams({ ...params, amp })}
+            />
+            <Slider
+              label="Gap-Junction g_max"
+              min={0}
+              max={1.2}
+              step={0.02}
+              value={params.gMax}
+              onChange={(gMax) => setParams({ ...params, gMax })}
+            />
+            <Slider
+              label="Voltage Gate ΔVc"
+              min={0.15}
+              max={1.5}
+              step={0.02}
+              value={params.deltaVc}
+              onChange={(deltaVc) => setParams({ ...params, deltaVc })}
+            />
+            <Slider
+              label="Bioelectric Noise σ_V"
+              min={0}
+              max={0.45}
+              step={0.01}
+              value={params.noiseV}
+              onChange={(noiseV) => setParams({ ...params, noiseV })}
+            />
+          </Panel>
+        </aside>
+      </div>
+
+      <section className="rounded-panel border border-line bg-surface px-4 py-3">
+        <h2 className="font-mono text-xs tracking-wide text-accent">
+          COUPLED FAST-SLOW EQUATIONS & CUC INVARIANTS (MODULES 9 & 10)
+        </h2>
+        <p className="mt-2 font-mono text-xs leading-relaxed text-fg sm:text-sm">
+          τ_V dVᵢ/dt = αVᵢ − βVᵢ³ + (h₀ + A cos(ωt)) + γMᵢ − Σ Lᵢⱼ(V)Vⱼ + σ_V η_V
+        </p>
+        <p className="mt-1 font-mono text-xs leading-relaxed text-muted sm:text-sm">
+          τ_M dMᵢ/dt = μMᵢ − νMᵢ³ + κVᵢ + σ_M η_M · gᵢⱼ(ΔV) = g_max / (1 + exp(k(|Vᵢ − Vⱼ| − ΔV_c)))
+        </p>
+      </section>
+    </div>
+  );
+}
+function Panel({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="rounded-panel border border-line bg-surface px-3 py-3">
+      <h2 className="mb-2 font-mono text-xs tracking-wide text-accent">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function Readout({ label, value, note, hot }: { label: string; value: string; note: string; hot?: boolean }) {
+  return (
+    <div className={`rounded-lg border px-2 py-2 ${hot ? "border-danger bg-surface-2" : "border-line bg-bg"}`}>
+      <div className="font-mono text-[11px] tracking-wide text-muted">{label}</div>
+      <div className={`font-mono text-base font-medium ${hot ? "text-danger" : "text-fg"}`}>{value}</div>
+      <div className="text-[11px] text-muted">{note}</div>
+    </div>
+  );
+}
+
+function Legend({ swatch, label }: { swatch: string; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className={`inline-block size-2.5 rounded-full ${swatch}`} />
+      {label}
+    </span>
+  );
+}
+
+function ToolButton({
+  active,
+  onClick,
+  icon,
+  label,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon: ReactNode;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex h-10 items-center gap-2 rounded-lg border px-3 text-left text-xs ${
+        active ? "border-accent bg-accent font-medium text-accent-ink" : "border-line bg-surface-2 text-fg"
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
+
+function Slider({
+  label,
+  min,
+  max,
+  step,
+  value,
+  onChange,
+}: {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  onChange: (n: number) => void;
+}) {
+  return (
+    <label className="mt-2 block">
+      <span className="flex items-baseline justify-between text-xs text-muted">
+        {label}
+        <span className="font-mono text-fg">{value.toFixed(2)}</span>
+      </span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="mt-1 h-8 w-full accent-accent"
+      />
+    </label>
+  );
+}
+
+function Meter({ phase, amp }: { phase: number; amp: number }) {
+  const x = (Math.cos(phase) + 1) / 2;
+  return (
+    <div className="mt-3">
+      <div className="mb-1 flex justify-between font-mono text-xs text-muted">
+        <span>24h Circadian ATP Carrier</span>
+        <span>A = {amp.toFixed(2)}</span>
+      </div>
+      <div className="relative h-2 overflow-hidden rounded-full bg-bg">
+        <div className="absolute inset-y-0 left-0 bg-accent" style={{ width: `${Math.round(x * 100)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function paint(ctx: CanvasRenderingContext2D, sim: LatticeSim, w: number, h: number) {
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = "#081018";
+  ctx.fillRect(0, 0, w, h);
+  const pad = 18;
+  const gw = w - pad * 2;
+  const gh = h - pad * 2;
+  const cw = gw / COLS;
+  const ch = gh / ROWS;
+
+  const pos = (x: number, y: number) => [pad + (x + 0.5) * cw, pad + (y + 0.5) * ch] as const;
+
+  ctx.lineWidth = Math.max(1, Math.min(cw, ch) * 0.16);
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const i = y * COLS + x;
+      const [ax, ay] = pos(x, y);
+      if (x + 1 < COLS) {
+        const j = i + 1;
+        const g = sim.conductance(i, j) / Math.max(0.001, sim.params.gMax);
+        const [bx, by] = pos(x + 1, y);
+        ctx.strokeStyle = `rgba(46, 196, 182, ${0.08 + g * 0.72})`;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+      }
+      if (y + 1 < ROWS) {
+        const j = i + COLS;
+        const g = sim.conductance(i, j) / Math.max(0.001, sim.params.gMax);
+        const [bx, by] = pos(x, y + 1);
+        ctx.strokeStyle = `rgba(46, 196, 182, ${0.08 + g * 0.72})`;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+      }
+    }
+  }
+
+  const r = Math.min(cw, ch) * 0.35;
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const i = y * COLS + x;
+      const [cx, cy] = pos(x, y);
+      ctx.beginPath();
+      ctx.fillStyle = voltageColor(sim.V[i]);
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.fillStyle = voltageColor(sim.M[i]);
+      ctx.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function voltageColor(v: number): string {
+  const t = Math.max(0, Math.min(1, (v + 1) / 2));
+  const hyper = new Array(26, 168, 160);
+  const mid = new Array(28, 48, 62);
+  const depol = new Array(224, 160, 69);
+  const c = t < 0.5 ? mix(hyper, mid, t / 0.5) : mix(mid, depol, (t - 0.5) / 0.5);
+  return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+}
+
+function mix(a: Array<number>, b: Array<number>, t: number): Array<number> {
+  return new Array(
+    Math.round(a[0] + (b[0] - a[0]) * t),
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t),
+  );
+}
+
+function paintSpark(
+  canvas: HTMLCanvasElement | null,
+  hist: Array<{ d: number; l: number }>,
+  params: LatticeParams,
+) {
+  if (!canvas) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(1, rect.width);
+  const h = Math.max(1, rect.height);
+  if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const gateY = h - (params.driftGate / 0.6) * h;
+  ctx.strokeStyle = "rgba(138, 160, 173, 0.45)";
+  ctx.setLineDash(new Array(3, 3));
+  ctx.beginPath();
+  ctx.moveTo(0, gateY);
+  ctx.lineTo(w, gateY);
+  ctx.stroke();
+  ctx.setLineDash(new Array());
+  strokeSeries(ctx, hist.map((p) => p.d), w, h, 0.55, "#2ec4b6");
+  strokeSeries(ctx, hist.map((p) => p.l), w, h, 1.6, "#e0a045");
+}
+
+function strokeSeries(
+  ctx: CanvasRenderingContext2D,
+  series: Array<number>,
+  w: number,
+  h: number,
+  scale: number,
+  color: string,
+) {
+  if (series.length < 2) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  series.forEach((v, i) => {
+    const x = (i / (series.length - 1)) * w;
+    const y = h - Math.max(0, Math.min(1, v / scale)) * h;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+}
