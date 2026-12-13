@@ -1,0 +1,541 @@
+export type ScenarioId = "sheet" | "wound" | "domains" | "memory" | "atp_collapse";
+
+export type CustodyState =
+  | "Q0_HYPOTHESIS"
+  | "Q1_PARSED"
+  | "Q2_WITNESSED"
+  | "Q3_CONSENSUS"
+  | "Q4_AUDITED"
+  | "Q5_SEALED"
+  | "Q_QUARANTINE";
+
+export type RuneFlag = {
+  id: number;
+  glyph: string;
+  name: string;
+  polarity: 1 | 0 | -1;
+};
+
+export type LatticeParams = {
+  alpha: number;
+  beta: number;
+  mu: number;
+  nu: number;
+  gamma: number;
+  kappa: number;
+  tauV: number;
+  tauM: number;
+  h0: number;
+  gMax: number;
+  deltaVc: number;
+  gateK: number;
+  amp: number;
+  omega: number;
+  noiseV: number;
+  noiseM: number;
+  driftGate: number;
+  tauRec: number;
+  autoQuarantineClamp: boolean;
+};
+
+export const DEFAULT_PARAMS: LatticeParams = {
+  alpha: 1.0,
+  beta: 1.0,
+  mu: 0.8,
+  nu: 0.8,
+  gamma: 0.45,
+  kappa: 0.45,
+  tauV: 1.0,
+  tauM: 22.0,
+  h0: -0.22,
+  gMax: 0.42,
+  deltaVc: 0.6,
+  gateK: 12.5,
+  amp: 0.36,
+  omega: 0.52,
+  noiseV: 0.14,
+  noiseM: 0.03,
+  driftGate: 0.15,
+  tauRec: 0.5,
+  autoQuarantineClamp: false,
+};
+
+export const COLS = 18;
+export const ROWS = 12;
+export const N = COLS * ROWS;
+
+export type Telemetry = {
+  t: number;
+  drift: number;
+  lambda2: number;
+  lambda2Crit: number;
+  hCrit: number;
+  atpMargin: number;
+  cvm: number;
+  recoverability: number;
+  horizonRatio: number;
+  coherenceScore: number;
+  openFrac: number;
+  sealed: number;
+  meanV: number;
+  meanM: number;
+  phase: number;
+  custody: CustodyState;
+  capsuleHash: string | null;
+  tripped: boolean;
+  reason: string;
+  activeRunes: Array<RuneFlag>;
+};
+
+type RNG = () => number;
+
+function mulberry32(seed: number): RNG {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function gauss(rng: RNG): number {
+  const u = Math.max(1e-9, rng());
+  const v = rng();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+
+function idx(x: number, y: number): number {
+  return y * COLS + x;
+}
+
+export async function computeSigillumSha256(payload: Record<string, unknown>): Promise<string> {
+  const canonical = JSON.stringify(payload, Object.keys(payload).sort());
+  const bytes = new TextEncoder().encode(canonical);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+export class LatticeSim {
+  readonly V = new Float64Array(N);
+  readonly M = new Float64Array(N);
+  readonly target = new Float64Array(N);
+  params: LatticeParams;
+  t = 0;
+  scenario: ScenarioId = "wound";
+  custody: CustodyState = "Q0_HYPOTHESIS";
+  capsuleHash: string | null = null;
+  private sealingInFlight = false;
+  private rng: RNG = mulberry32(1);
+  private lambda2 = 0.08;
+  private frame = 0;
+  private coherentStreak = 0;
+
+  constructor(params: LatticeParams = DEFAULT_PARAMS) {
+    this.params = { ...params };
+    this.load("wound");
+  }
+
+  load(id: ScenarioId, seed = 7): void {
+    this.scenario = id;
+    this.rng = mulberry32(seed);
+    this.t = 0;
+    this.frame = 0;
+    this.coherentStreak = 0;
+    this.custody = "Q0_HYPOTHESIS";
+    this.capsuleHash = null;
+    this.sealingInFlight = false;
+
+    if (id === "atp_collapse") {
+      this.params = { ...this.params, h0: -0.05, amp: 0.04 };
+    } else if (this.params.h0 > -0.1) {
+      this.params = { ...this.params, h0: DEFAULT_PARAMS.h0, amp: DEFAULT_PARAMS.amp };
+    }
+
+    const rng = this.rng;
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const i = idx(x, y);
+        let star = -0.95;
+        if (id === "domains") {
+          star = x < COLS * 0.5 ? -0.95 : 0.95;
+        }
+        this.target[i] = star;
+        const j = gauss(rng) * 0.04;
+        this.V[i] = star + j;
+        this.M[i] = star + j * 0.35;
+      }
+    }
+
+    if (id === "wound") {
+      this.lesionDisk(COLS / 2 - 0.5, ROWS / 2 - 0.5, 3.2, 0.92, 0.85);
+    }
+    if (id === "memory") {
+      this.lesionDisk(5.0, 4.0, 2.5, 0.65, 0.92);
+    }
+    this.lambda2 = this.measureLambda();
+  }
+
+  lesionDisk(cx: number, cy: number, radius: number, v = 0.95, m = 0.85): void {
+    const r2 = radius * radius;
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const dx = x - cx;
+        const dy = y - cy;
+        if (dx * dx + dy * dy <= r2) {
+          const i = idx(x, y);
+          this.V[i] = v;
+          this.M[i] = m;
+        }
+      }
+    }
+  }
+
+  paintTarget(x: number, y: number, value: number, radius = 1.25): void {
+    const r2 = radius * radius;
+    for (let yy = 0; yy < ROWS; yy++) {
+      for (let xx = 0; xx < COLS; xx++) {
+        const dx = xx - x;
+        const dy = yy - y;
+        if (dx * dx + dy * dy <= r2) {
+          this.target[idx(xx, yy)] = value;
+        }
+      }
+    }
+  }
+
+  computeBifurcations(): { hCrit: number; lambda2Crit: number; atpMargin: number } {
+    const p = this.params;
+    const absAm = Math.max(0.1, Math.abs(p.mu - 3 * p.nu * 1.0));
+    const alphaEff = Math.max(0.01, p.alpha + (p.gamma * p.kappa) / absAm);
+    const hCrit = -(2 / (3 * Math.sqrt(3 * Math.max(0.05, p.beta)))) * Math.pow(alphaEff, 1.5);
+
+    let meanV = 0;
+    for (let i = 0; i < N; i++) meanV += this.V[i];
+    meanV /= N;
+    const aV = p.alpha - 3 * p.beta * (meanV * meanV);
+    const lambda2Crit = Math.max(0.005, aV + (p.gamma * p.kappa) / absAm);
+    const atpMargin = Math.abs(p.h0) - Math.abs(hCrit);
+
+    return { hCrit, lambda2Crit, atpMargin };
+  }
+  step(dt: number): void {
+    const p = this.params;
+    const { V, M, target } = this;
+    const nextV = new Float64Array(N);
+    const nextM = new Float64Array(N);
+    const phase = p.omega * this.t;
+    const hCircadian = p.h0 + p.amp * Math.cos(phase);
+    const sqDt = Math.sqrt(dt);
+
+    const quarantineBoost =
+      p.autoQuarantineClamp && this.custody === "Q_QUARANTINE" ? 0.35 : 0.0;
+
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const i = idx(x, y);
+        let couple = 0;
+        const xi = x > 0 ? idx(x - 1, y) : -1;
+        const xo = x + 1 < COLS ? idx(x + 1, y) : -1;
+        const yi = y > 0 ? idx(x, y - 1) : -1;
+        const yo = y + 1 < ROWS ? idx(x, y + 1) : -1;
+
+        for (const j of [xi, xo, yi, yo]) {
+          if (j < 0) continue;
+          const g = gap(V[i], V[j], p);
+          couple += g * (V[j] - V[i]);
+        }
+
+        const localDrive = target[i] < 0 ? hCircadian - quarantineBoost : -hCircadian;
+
+        const dv =
+          (p.alpha * V[i] -
+            p.beta * V[i] * V[i] * V[i] +
+            localDrive +
+            p.gamma * M[i] +
+            couple) /
+          Math.max(0.1, p.tauV);
+
+        const dm =
+          (p.mu * M[i] - p.nu * M[i] * M[i] * M[i] + p.kappa * V[i]) /
+          Math.max(1.0, p.tauM);
+
+        nextV[i] = clamp(
+          V[i] + dt * dv + (p.noiseV / Math.max(0.1, p.tauV)) * sqDt * gauss(this.rng),
+          -1.6,
+          1.6,
+        );
+        nextM[i] = clamp(
+          M[i] + dt * dm + (p.noiseM / Math.max(1.0, p.tauM)) * sqDt * gauss(this.rng),
+          -1.6,
+          1.6,
+        );
+      }
+    }
+
+    V.set(nextV);
+    M.set(nextM);
+    this.t += dt;
+    this.frame++;
+    if (this.frame % 6 === 0) {
+      this.lambda2 = this.measureLambda();
+    }
+  }
+
+  sample(): Telemetry {
+    const p = this.params;
+    const { hCrit, lambda2Crit, atpMargin } = this.computeBifurcations();
+
+    let drift = 0;
+    let meanV = 0;
+    let meanM = 0;
+    let alignedCount = 0;
+
+    const quadDrift = new Float64Array(4);
+    const quadCount = new Float64Array(4);
+
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const i = idx(x, y);
+        const ev = (this.V[i] - this.target[i]) * 0.5;
+        const em = (this.M[i] - this.target[i]) * 0.5;
+        const cellDrift = 0.65 * ev * ev + 0.35 * em * em;
+        drift += cellDrift;
+        meanV += this.V[i];
+        meanM += this.M[i];
+
+        if (Math.sign(this.V[i]) === Math.sign(this.M[i])) {
+          alignedCount++;
+        }
+
+        const qIdx = (y < ROWS / 2 ? 0 : 2) + (x < COLS / 2 ? 0 : 1);
+        quadDrift[qIdx] += cellDrift;
+        quadCount[qIdx]++;
+      }
+    }
+
+    drift /= N;
+    meanV /= N;
+    meanM /= N;
+    const cvm = (2 * alignedCount) / N - 1;
+
+    let validWitnesses = 0;
+    for (let q = 0; q < 4; q++) {
+      const qd = quadCount[q] > 0 ? quadDrift[q] / quadCount[q] : 1.0;
+      if (qd <= p.driftGate) validWitnesses++;
+    }
+    const recoverability = validWitnesses / 4;
+    const horizonRatio =
+      (drift / p.driftGate) * (drift / p.driftGate) * (1 + Math.max(0, -atpMargin));
+
+    const { openFrac, sealed } = this.edgeStats();
+
+    const O = clamp(1 - drift, 0, 1);
+    const E = clamp(atpMargin > 0 ? 1.0 : 0.45, 0, 1);
+    const H = clamp((cvm + 1) * 0.5, 0, 1);
+    const X = recoverability;
+    const coherenceScore = O * E * H * X;
+
+    const driftBreached = drift > p.driftGate;
+    const couplingBreached = this.lambda2 < lambda2Crit && this.scenario !== "domains";
+    const recoverabilityBreached = recoverability < p.tauRec;
+    const tripped = driftBreached || couplingBreached || recoverabilityBreached;
+
+    if (tripped) {
+      this.coherentStreak = 0;
+      this.custody = "Q_QUARANTINE";
+      this.capsuleHash = null;
+    } else {
+      this.coherentStreak++;
+      if (this.coherentStreak < 4) this.custody = "Q1_PARSED";
+      else if (this.coherentStreak < 10) this.custody = "Q2_WITNESSED";
+      else if (this.coherentStreak < 18) this.custody = "Q3_CONSENSUS";
+      else if (this.coherentStreak < 28) this.custody = "Q4_AUDITED";
+      else {
+        this.custody = "Q5_SEALED";
+        if (!this.capsuleHash && !this.sealingInFlight && typeof crypto !== "undefined" && crypto.subtle) {
+          this.sealingInFlight = true;
+          void computeSigillumSha256({
+            kernel: "Lumen-Hoshi-CUC-32",
+            scenario: this.scenario,
+            t: Number(this.t.toFixed(2)),
+            drift: Number(drift.toFixed(6)),
+            lambda2: Number(this.lambda2.toFixed(6)),
+            cvm: Number(cvm.toFixed(6)),
+            recoverability,
+            coherenceScore: Number(coherenceScore.toFixed(6)),
+            meanV: Number(meanV.toFixed(6)),
+            meanM: Number(meanM.toFixed(6)),
+          })
+            .then((digest) => {
+              if (this.custody === "Q5_SEALED") {
+                this.capsuleHash = digest;
+              }
+            })
+            .finally(() => {
+              this.sealingInFlight = false;
+            });
+        }
+      }
+    }
+
+    let reason = "Within CUC bounds";
+    if (driftBreached && couplingBreached) reason = "Tenebris D(t) & λ₂ collapse";
+    else if (driftBreached) reason = "Tenebris D(t) > 0.150";
+    else if (couplingBreached) reason = "Gap-junction λ₂ < λ₂,crit";
+    else if (recoverabilityBreached) reason = "QECC R(q) < 0.50";
+
+    const activeRunes: Array<RuneFlag> = [
+      { id: 29, glyph: "ᛰ", name: "Tenebris", polarity: driftBreached ? -1 : 1 },
+      { id: 27, glyph: "ᛯ", name: "Harmonia", polarity: H >= 0.85 ? 1 : -1 },
+      { id: 28, glyph: "ᛡ", name: "Nexus", polarity: recoverability >= p.tauRec ? 1 : -1 },
+      { id: 15, glyph: "ᛉ", name: "Algiz", polarity: this.custody === "Q_QUARANTINE" ? -1 : 1 },
+      { id: 26, glyph: "ᚬ", name: "Energa", polarity: atpMargin >= 0 ? 1 : -1 },
+      { id: 31, glyph: "ᛪ", name: "Sigillum", polarity: this.capsuleHash ? 1 : 0 },
+    ];
+
+    return {
+      t: this.t,
+      drift,
+      lambda2: this.lambda2,
+      lambda2Crit,
+      hCrit,
+      atpMargin,
+      cvm,
+      recoverability,
+      horizonRatio,
+      coherenceScore,
+      openFrac,
+      sealed,
+      meanV,
+      meanM,
+      phase: (p.omega * this.t) % (Math.PI * 2),
+      custody: this.custody,
+      capsuleHash: this.capsuleHash,
+      tripped,
+      reason,
+      activeRunes,
+    };
+  }
+  conductance(i: number, j: number): number {
+    return gap(this.V[i], this.V[j], this.params);
+  }
+
+  private edgeStats(): { openFrac: number; sealed: number } {
+    let open = 0;
+    let edges = 0;
+    const thr = this.params.gMax * 0.45;
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        const i = idx(x, y);
+        if (x + 1 < COLS) {
+          edges++;
+          if (gap(this.V[i], this.V[idx(x + 1, y)], this.params) > thr) open++;
+        }
+        if (y + 1 < ROWS) {
+          edges++;
+          if (gap(this.V[i], this.V[idx(x, y + 1)], this.params) > thr) open++;
+        }
+      }
+    }
+    const sealed = edges - open;
+    return { openFrac: edges ? open / edges : 0, sealed };
+  }
+
+  private measureLambda(): number {
+    const n = N;
+    const x = new Float64Array(n);
+    const y = new Float64Array(n);
+    const z = new Float64Array(n);
+    let seed = 0x9e3779b9 + this.frame;
+    for (let i = 0; i < n; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      x[i] = (seed >>> 0) / 4294967296 - 0.5;
+    }
+    normalize(x);
+    let lmax = 1;
+    for (let k = 0; k < 8; k++) {
+      applyL(x, y, this);
+      lmax = Math.max(1e-4, rayleigh(x, y));
+      normalize(y);
+      x.set(y);
+    }
+    for (let i = 0; i < n; i++) x[i] = (i % 7) - 3 + ((i * 3) % 5);
+    center(x);
+    normalize(x);
+    for (let k = 0; k < 12; k++) {
+      applyL(x, y, this);
+      for (let i = 0; i < n; i++) z[i] = lmax * x[i] - y[i];
+      center(z);
+      normalize(z);
+      x.set(z);
+    }
+    applyL(x, y, this);
+    return Math.max(0, rayleigh(x, y));
+  }
+}
+
+function gap(a: number, b: number, p: LatticeParams): number {
+  const d = Math.abs(a - b);
+  const s = 1 / (1 + Math.exp(p.gateK * (d - p.deltaVc)));
+  return p.gMax * s;
+}
+
+function applyL(x: Float64Array, out: Float64Array, sim: LatticeSim): void {
+  const V = sim.V;
+  const p = sim.params;
+  for (let y = 0; y < ROWS; y++) {
+    for (let xx = 0; xx < COLS; xx++) {
+      const i = idx(xx, y);
+      let acc = 0;
+      const nbs = new Array<number>();
+      if (xx > 0) nbs.push(idx(xx - 1, y));
+      if (xx + 1 < COLS) nbs.push(idx(xx + 1, y));
+      if (y > 0) nbs.push(idx(xx, y - 1));
+      if (y + 1 < ROWS) nbs.push(idx(xx, y + 1));
+      for (const j of nbs) acc += gap(V[i], V[j], p) * (x[i] - x[j]);
+      out[i] = acc;
+    }
+  }
+}
+
+function center(v: Float64Array): void {
+  let m = 0;
+  for (let i = 0; i < v.length; i++) m += v[i];
+  m /= v.length;
+  for (let i = 0; i < v.length; i++) v[i] -= m;
+}
+
+function normalize(v: Float64Array): void {
+  let s = 0;
+  for (let i = 0; i < v.length; i++) s += v[i] * v[i];
+  const n = Math.sqrt(s) || 1;
+  for (let i = 0; i < v.length; i++) v[i] /= n;
+}
+
+function rayleigh(x: Float64Array, Lx: Float64Array): number {
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < x.length; i++) {
+    num += x[i] * Lx[i];
+    den += x[i] * x[i];
+  }
+  return den > 0 ? num / den : 0;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+export function cellAt(px: number, py: number, w: number, h: number): { x: number; y: number } | null {
+  const pad = 18;
+  const gw = w - pad * 2;
+  const gh = h - pad * 2;
+  if (px < pad || py < pad || px > w - pad || py > h - pad) return null;
+  const x = Math.floor(((px - pad) / gw) * COLS);
+  const y = Math.floor(((py - pad) / gh) * ROWS);
+  if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return null;
+  return { x, y };
+}
