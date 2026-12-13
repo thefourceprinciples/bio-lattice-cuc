@@ -264,12 +264,12 @@ export class LatticeSim {
           Math.max(1.0, p.tauM);
 
         nextV[i] = clamp(
-          V[i] + dt * dv + (p.noiseV / Math.max(0.1, p.tauV)) * sqDt * gauss(this.rng),
+          V[i] + safeDt * dv + (p.noiseV / Math.max(0.1, p.tauV)) * sqDt * gauss(this.rng),
           -1.6,
           1.6,
         );
         nextM[i] = clamp(
-          M[i] + dt * dm + (p.noiseM / Math.max(1.0, p.tauM)) * sqDt * gauss(this.rng),
+          M[i] + safeDt * dm + (p.noiseM / Math.max(1.0, p.tauM)) * sqDt * gauss(this.rng),
           -1.6,
           1.6,
         );
@@ -278,7 +278,7 @@ export class LatticeSim {
 
     V.set(nextV);
     M.set(nextM);
-    this.t += dt;
+    this.t += safeDt;
     this.frame++;
     if (this.frame % 6 === 0) {
       this.lambda2 = this.measureLambda();
