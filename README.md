@@ -2,7 +2,7 @@
 
 An interactive morphogenetic circuit workbench modeling coupled bioelectric–epigenetic tissue dynamics under **Coherence Under Constraint (CUC)**, `ClaimLedger` epistemic custody gates (`Q0` → `Q5`), `Lumen-Hoshi-CUC-32` signed rune telemetry, **Heka–Ma'at** operator actuation presets, **Multi-Sheet P2P (`BroadcastChannel`)** tissue coupling, and native **Web Crypto SHA-256 (`Sigillum ᛪ`)** capsule sealing.
 
-**Live Workbench:** `https://github.io`
+**Live Workbench:** [`https://github.io`](https://thefourceprinciples.github.io/bio-lattice-cuc/)
 
 ---
 
