@@ -2,10 +2,10 @@
 
 An interactive morphogenetic circuit workbench modeling coupled bioelectric–epigenetic tissue dynamics under **Coherence Under Constraint (CUC)**, `ClaimLedger` epistemic custody gates (`Q0` → `Q5`), `Lumen-Hoshi-CUC-32` signed rune telemetry, **Heka–Ma'at** operator actuation presets, **Multi-Sheet P2P (`BroadcastChannel`)** tissue coupling, and native **Web Crypto SHA-256 (`Sigillum ᛪ`)** capsule sealing.
 
-* **Live Workbench:** <a href="PROTO://thefourceprinciples.github.io/bio-lattice-cuc/"><code>thefourceprinciples.github.io/bio-lattice-cuc/</code></a>
-* **Foundational Math Repository:** <a href="PROTO://GH_HOST/thefourceprinciples/fource-a-coherence-math"><code>thefourceprinciples/fource-a-coherence-math</code></a>
+* **Live Workbench:** <a href="https://thefourceprinciples.github.io/bio-lattice-cuc/"><code>thefourceprinciples.github.io/bio-lattice-cuc/</code></a>
+* **Foundational Math Repository:** <a href="https://GH_HOST/thefourceprinciples/fource-a-coherence-math"><code>thefourceprinciples/fource-a-coherence-math</code></a>
 * **Clinical & Biophysical User Guide:** <a href="docs/CLINICAL_USER_GUIDE.md"><code>docs/CLINICAL_USER_GUIDE.md</code></a> — Physiological mappings, disease scenarios, diagnostic rune definitions, and clinical parallels.
-* **Heka–Ma'at Architectural Specification:** <a href="docs/HEKA_MAAT_SPEC.md"><code>docs/HEKA_MAAT_SPEC.md</code></a> — Cosmological-to-dynamical mapping and the three-stage *Sia → Hu → Heka* actuation protocol.
+* **Heka–Ma'at Architectural Specification:** <a href="docs/HEKA_MAAT_SPEC.md"><code>docs/HEKA_MAAT_SPEC.md</code></a> — Cosmological-to-dynamical mapping and the three-stage *Sia → Hu → Heka* actuation httpscol.
 
 ---
 
@@ -52,7 +52,7 @@ Each operator intervention executes a closed 4.5-second control cycle (**Sia** D
 * **Live CSV & JSON Recorder:** Logs longitudinal telemetry (`t_hours`, `drift_Dt`, `fiedler_lambda2`, `atp_margin`, `phase_lock_cvm`, `coherence_C`, `peer_connected`, and `sigillum_sha256`) for one-click `.csv` or `.json` download.
 
 ### Testing Two Coupled Tissue Sheets
-1. Open <a href="PROTO://thefourceprinciples.github.io/bio-lattice-cuc/"><code>thefourceprinciples.github.io/bio-lattice-cuc/</code></a> in **Window A** (snap left).
+1. Open <a href="https://thefourceprinciples.github.io/bio-lattice-cuc/"><code>thefourceprinciples.github.io/bio-lattice-cuc/</code></a> in **Window A** (snap left).
 2. Open the same URL in a separate **Window B** (snap right so both animation loops stay active at 60fps).
 3. Verify the **`MULTI-SHEET P2P MESH`** banner reads **`COUPLED [LEFT/RIGHT SEAM]`** with a glowing seam bar along the shared canvas edge and a live **`GLOBAL Q_CUC`** readout.
 4. Paint a lesion along the shared seam or trigger **`ATP collapse`** in one window to observe cross-window voltage diffusion and cooperative quarantine clamping.
