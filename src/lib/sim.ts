@@ -17,6 +17,8 @@ export type HekaPreset =
 
 export type HekaStage = "IDLE" | "SIA_SENSING" | "HU_COMMAND" | "HEKA_ACTUATION";
 
+export type PeerSeamSide = "left" | "right";
+
 export type RuneFlag = {
   id: number;
   glyph: string;
@@ -44,6 +46,7 @@ export type LatticeParams = {
   driftGate: number;
   tauRec: number;
   autoQuarantineClamp: boolean;
+  peerQuarantineSync: boolean;
 };
 
 export const DEFAULT_PARAMS: LatticeParams = {
@@ -66,6 +69,7 @@ export const DEFAULT_PARAMS: LatticeParams = {
   driftGate: 0.15,
   tauRec: 0.5,
   autoQuarantineClamp: false,
+  peerQuarantineSync: true,
 };
 
 export const COLS = 18;
@@ -97,6 +101,7 @@ export type Telemetry = {
   presetRemaining: number;
   hekaStage: HekaStage;
   quarantinedCount: number;
+  peerConnected: boolean;
 };
 type RNG = () => number;
 
@@ -146,6 +151,9 @@ export class LatticeSim {
   activePreset: HekaPreset = "NONE";
   presetRemaining = 0;
 
+  private peerEdgeV: Array<number> | null = null;
+  private peerSide: PeerSeamSide = "right";
+  private peerQuarantined = false;
   private presetDuration = 0;
   private sealingInFlight = false;
   private rng: RNG = mulberry32(1);
@@ -204,6 +212,37 @@ export class LatticeSim {
       this.lesionDisk(5.0, 4.0, 2.5, 0.65, 0.92);
     }
     this.lambda2 = this.measureLambda();
+  }
+
+  setPeerBoundary(
+    edgeV: Array<number> | null,
+    side: PeerSeamSide = "right",
+    peerQuarantined = false,
+  ): void {
+    if (!edgeV || edgeV.length !== ROWS) {
+      this.peerEdgeV = null;
+      this.peerQuarantined = false;
+      return;
+    }
+    this.peerEdgeV = edgeV;
+    this.peerSide = side;
+    this.peerQuarantined = peerQuarantined;
+  }
+
+  getLeftEdgeV(): Array<number> {
+    const out = new Array<number>(ROWS);
+    for (let y = 0; y < ROWS; y++) {
+      out[y] = this.V[idx(0, y)];
+    }
+    return out;
+  }
+
+  getRightEdgeV(): Array<number> {
+    const out = new Array<number>(ROWS);
+    for (let y = 0; y < ROWS; y++) {
+      out[y] = this.V[idx(COLS - 1, y)];
+    }
+    return out;
   }
 
   triggerHekaPreset(preset: Exclude<HekaPreset, "NONE">, durationSec = 4.5): void {
@@ -314,6 +353,10 @@ export class LatticeSim {
     const maatBoost = this.activePreset === "MAAT_SUSTAIN_PUMP" ? 0.28 : 0.0;
     const couplingScale = this.activePreset === "MAAT_SUSTAIN_PUMP" ? 1.3 : 1.0;
 
+    // P2P seam coupling is gated off if peer is quarantined and Cooperative Sync is armed
+    const peerActive =
+      this.peerEdgeV !== null && !(p.peerQuarantineSync && this.peerQuarantined);
+
     for (let y = 0; y < ROWS; y++) {
       for (let x = 0; x < COLS; x++) {
         const i = idx(x, y);
@@ -327,6 +370,18 @@ export class LatticeSim {
           if (j < 0 || quarantined[i] || quarantined[j]) continue;
           const g = gap(V[i], V[j], p) * couplingScale;
           couple += g * (V[j] - V[i]);
+        }
+
+        // Cross-tab BroadcastChannel boundary gap junction g_ij(ΔV_peer)
+        if (peerActive && this.peerEdgeV && !quarantined[i]) {
+          const onSeam =
+            (this.peerSide === "right" && x === COLS - 1) ||
+            (this.peerSide === "left" && x === 0);
+          if (onSeam) {
+            const peerV = this.peerEdgeV[y];
+            const gPeer = gap(V[i], peerV, p) * couplingScale;
+            couple += gPeer * (peerV - V[i]);
+          }
         }
 
         let uHeka = 0;
@@ -440,7 +495,10 @@ export class LatticeSim {
     const driftBreached = drift > p.driftGate;
     const couplingBreached = this.lambda2 < lambda2Crit && this.scenario !== "domains";
     const recoverabilityBreached = recoverability < p.tauRec;
-    const tripped = driftBreached || couplingBreached || recoverabilityBreached;
+    const peerBlastTripped =
+      this.peerEdgeV !== null && p.peerQuarantineSync && this.peerQuarantined;
+    const tripped =
+      driftBreached || couplingBreached || recoverabilityBreached || peerBlastTripped;
 
     if (tripped) {
       this.coherentStreak = 0;
@@ -465,6 +523,7 @@ export class LatticeSim {
             kernel: "Lumen-Hoshi-CUC-32",
             scenario: this.scenario,
             activePreset: this.activePreset,
+            peerConnected: this.peerEdgeV !== null,
             t: Number(this.t.toFixed(2)),
             drift: Number(drift.toFixed(6)),
             lambda2: Number(this.lambda2.toFixed(6)),
@@ -487,7 +546,8 @@ export class LatticeSim {
     }
 
     let reason = "Within CUC bounds";
-    if (driftBreached && couplingBreached) reason = "Tenebris D(t) & λ₂ collapse";
+    if (peerBlastTripped) reason = "Peer sheet Q_QUARANTINE blast-radius clamp";
+    else if (driftBreached && couplingBreached) reason = "Tenebris D(t) & λ₂ collapse";
     else if (driftBreached) reason = "Tenebris D(t) > 0.150";
     else if (couplingBreached) reason = "Gap-junction λ₂ < λ₂,crit";
     else if (recoverabilityBreached) reason = "QECC R(q) < 0.50";
@@ -526,6 +586,7 @@ export class LatticeSim {
       presetRemaining: this.presetRemaining,
       hekaStage: this.resolveHekaStage(),
       quarantinedCount,
+      peerConnected: this.peerEdgeV !== null,
     };
   }
   conductance(i: number, j: number): number {
