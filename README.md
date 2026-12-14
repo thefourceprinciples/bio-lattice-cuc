@@ -3,6 +3,7 @@
 An interactive morphogenetic circuit workbench modeling coupled bioelectric–epigenetic tissue dynamics under **Coherence Under Constraint (CUC)**, `ClaimLedger` epistemic custody gates (`Q0` → `Q5`), `Lumen-Hoshi-CUC-32` signed rune telemetry, **Heka–Ma'at** operator actuation presets, **Multi-Sheet P2P (`BroadcastChannel`)** tissue coupling, and native **Web Crypto SHA-256 (`Sigillum ᛪ`)** capsule sealing.
 
 * **Live Workbench:** [thefourceprinciples.github.io/bio-lattice-cuc/](https://github.io)
+* **Foundational Mathematical Framework:** [thefourceprinciples/fource-a-coherence-math](https://github.com) — Core CUC theorems, Modules 9 & 10 coupled fast–slow derivations, and QECC / `ClaimLedger` formalisms.
 * **Clinical & Biophysical User Guide:** [docs/CLINICAL_USER_GUIDE.md](docs/CLINICAL_USER_GUIDE.md) — Physiological mappings, disease scenarios, diagnostic rune definitions, and clinical parallels.
 * **Heka–Ma'at Architectural Specification:** [docs/HEKA_MAAT_SPEC.md](docs/HEKA_MAAT_SPEC.md) — Cosmological-to-dynamical mapping and the three-stage *Sia → Hu → Heka* actuation protocol.
 
