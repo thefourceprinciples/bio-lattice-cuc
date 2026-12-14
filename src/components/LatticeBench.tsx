@@ -976,19 +976,19 @@ function paint(
 
 function voltageColor(v: number): string {
   const t = Math.max(0, Math.min(1, (v + 1) / 2));
-  const hyper: [number, number, number] =;
-  const mid: [number, number, number] =;
-  const depol: [number, number, number] =;
+  const hyper = new Array(26, 168, 160);
+  const mid = new Array(28, 48, 62);
+  const depol = new Array(224, 160, 69);
   const c = t < 0.5 ? mix(hyper, mid, t / 0.5) : mix(mid, depol, (t - 0.5) / 0.5);
   return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
 }
 
-function mix(a: [number, number, number], b: [number, number, number], t: number): [number, number, number] {
-  return [
+function mix(a: Array<number>, b: Array<number>, t: number): Array<number> {
+  return new Array(
     Math.round(a[0] + (b[0] - a[0]) * t),
     Math.round(a[1] + (b[1] - a[1]) * t),
     Math.round(a[2] + (b[2] - a[2]) * t),
-  ];
+  );
 }
 
 function paintSpark(
