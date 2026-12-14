@@ -24,6 +24,7 @@ import {
   cellAt,
   type HekaPreset,
   type LatticeParams,
+  type PeerSeamSide,
   type ScenarioId,
   type Telemetry,
 } from "../lib/sim";
@@ -112,7 +113,6 @@ const EMPTY: Telemetry = {
   quarantinedCount: 0,
   peerConnected: false,
 };
-
 export function LatticeBench() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const simRef = useRef<LatticeSim | null>(null);
@@ -123,6 +123,7 @@ export function LatticeBench() {
   const recordingRef = useRef(true);
   const meshEnabledRef = useRef(true);
   const meshRef = useRef<SheetMeshBridge | null>(null);
+  const seamSideRef = useRef<PeerSeamSide | null>(null);
   const recorderRef = useRef<TimeSeriesRecorder>(new TimeSeriesRecorder());
   const hist = useRef<Array<{ d: number; l: number }>>(new Array());
 
@@ -133,6 +134,7 @@ export function LatticeBench() {
   const [tel, setTel] = useState<Telemetry>(EMPTY);
   const [copied, setCopied] = useState(false);
   const [peers, setPeers] = useState<Array<PeerPacket>>(new Array());
+  const [seamSide, setSeamSide] = useState<PeerSeamSide | null>(null);
   const [meshEnabled, setMeshEnabled] = useState(true);
   const [recording, setRecording] = useState(true);
   const [sampleCount, setSampleCount] = useState(0);
@@ -163,6 +165,8 @@ export function LatticeBench() {
     meshEnabledRef.current = meshEnabled;
     if (!meshEnabled && simRef.current) {
       simRef.current.setPeerBoundary(null);
+      seamSideRef.current = null;
+      setSeamSide(null);
     }
   }, [meshEnabled]);
 
@@ -176,12 +180,16 @@ export function LatticeBench() {
       setPeers(activePeers);
       if (!meshEnabledRef.current || activePeers.length === 0) {
         sim.setPeerBoundary(null);
+        seamSideRef.current = null;
+        setSeamSide(null);
         return;
       }
       const primary = activePeers[0];
-      const side = bridge.nodeId < primary.senderId ? "right" : "left";
+      const side: PeerSeamSide = bridge.nodeId < primary.senderId ? "right" : "left";
       const edgeV = side === "right" ? primary.leftEdgeV : primary.rightEdgeV;
       sim.setPeerBoundary(edgeV, side, primary.custody === "Q_QUARANTINE");
+      seamSideRef.current = side;
+      setSeamSide(side);
     });
     meshRef.current = bridge;
 
@@ -203,7 +211,7 @@ export function LatticeBench() {
         canvas.height = Math.floor(h * dpr);
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      paint(ctx, sim, w, h);
+      paint(ctx, sim, w, h, seamSideRef.current);
     };
 
     const frame = (now: number) => {
@@ -274,6 +282,13 @@ export function LatticeBench() {
     else sim.paintTarget(hit.x, hit.y, 0.95, 1.3);
   };
 
+  const globalQcuc =
+    peers.length > 0
+      ? (tel.coherenceScore +
+          peers.reduce((acc, p) => acc + p.coherenceScore, 0)) /
+        (peers.length + 1)
+      : tel.coherenceScore;
+
   const exportLedgerPacket = () => {
     const packet = {
       schema_version: "1.0.0",
@@ -284,8 +299,10 @@ export function LatticeBench() {
       sigillum_sha256: tel.capsuleHash,
       p2p_mesh: {
         enabled: meshEnabled,
+        seam_side: seamSide,
         peer_count: peers.length,
         peer_connected: tel.peerConnected,
+        global_q_cuc: Number(globalQcuc.toFixed(6)),
         cooperative_quarantine_sync: params.peerQuarantineSync,
       },
       heka_actuation: {
@@ -316,7 +333,6 @@ export function LatticeBench() {
     recorderRef.current.clear();
     setSampleCount(0);
   };
-
   const tripped = tel.tripped;
 
   return (
@@ -416,9 +432,14 @@ export function LatticeBench() {
             {!meshEnabled
               ? "ISOLATED (Mesh Disabled)"
               : peers.length > 0
-                ? `COUPLED (${peers.length} peer tab${peers.length > 1 ? "s" : ""} · ${peers[0].senderId} [${peers[0].custody}])`
-                : "LISTENING (Open a 2nd browser tab to couple tissue sheets)"}
+                ? `COUPLED [${seamSide?.toUpperCase()} SEAM] · ${peers[0].senderId} (${peers[0].custody})`
+                : "LISTENING (Open a 2nd side-by-side window to couple tissue sheets)"}
           </span>
+          {peers.length > 0 && meshEnabled && (
+            <span className="rounded border border-accent/40 bg-accent/15 px-2 py-0.5 text-[11px] text-accent">
+              GLOBAL Q_CUC = {globalQcuc.toFixed(3)}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -517,7 +538,6 @@ export function LatticeBench() {
             </span>
           </div>
         </section>
-
         <aside className="flex flex-col gap-3">
           <Panel title="CUC & Bifurcation Telemetry">
             <div className="grid grid-cols-2 gap-2">
@@ -715,7 +735,6 @@ export function LatticeBench() {
     </div>
   );
 }
-
 function Panel({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="rounded-panel border border-line bg-surface px-3 py-3">
@@ -839,7 +858,13 @@ function Meter({ phase, amp }: { phase: number; amp: number }) {
   );
 }
 
-function paint(ctx: CanvasRenderingContext2D, sim: LatticeSim, w: number, h: number) {
+function paint(
+  ctx: CanvasRenderingContext2D,
+  sim: LatticeSim,
+  w: number,
+  h: number,
+  seamSide: PeerSeamSide | null,
+) {
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = "#081018";
   ctx.fillRect(0, 0, w, h);
@@ -850,6 +875,25 @@ function paint(ctx: CanvasRenderingContext2D, sim: LatticeSim, w: number, h: num
   const ch = gh / ROWS;
 
   const pos = (x: number, y: number) => [pad + (x + 0.5) * cw, pad + (y + 0.5) * ch] as const;
+
+  // Glowing P2P seam indicator on coupled left or right edge
+  if (seamSide) {
+    const seamX = seamSide === "right" ? w - pad + 4 : pad - 4;
+    const pulse = 0.55 + 0.35 * Math.sin(sim.t * 5.0);
+    ctx.save();
+    ctx.strokeStyle =
+      sim.custody === "Q_QUARANTINE"
+        ? `rgba(239, 68, 68, ${pulse})`
+        : `rgba(46, 196, 182, ${pulse})`;
+    ctx.lineWidth = 3;
+    ctx.shadowColor = sim.custody === "Q_QUARANTINE" ? "#ef4444" : "#2ec4b6";
+    ctx.shadowBlur = 10;
+    ctx.beginPath();
+    ctx.moveTo(seamX, pad);
+    ctx.lineTo(seamX, h - pad);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   ctx.lineWidth = Math.max(1, Math.min(cw, ch) * 0.16);
   for (let y = 0; y < ROWS; y++) {
@@ -972,4 +1016,3 @@ function strokeSeries(
   });
   ctx.stroke();
 }
-
