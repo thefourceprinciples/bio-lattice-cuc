@@ -1,6 +1,7 @@
-import type { CustodyState, Telemetry } from "./sim";
+import type { CustodyState, HekaPreset, Telemetry } from "./sim";
 
 export type PeerPacket = {
+  kind?: "STATE";
   senderId: string;
   scenario: string;
   custody: CustodyState;
@@ -10,6 +11,16 @@ export type PeerPacket = {
   leftEdgeV: Array<number>;
   timestamp: number;
 };
+
+export type HekaCommandPacket = {
+  kind: "HEKA_CMD";
+  senderId: string;
+  preset: Exclude<HekaPreset, "NONE">;
+  durationSec: number;
+  timestamp: number;
+};
+
+type MeshMessage = PeerPacket | HekaCommandPacket;
 
 export type TimeSeriesRow = {
   t_hours: number;
@@ -35,29 +46,51 @@ export class SheetMeshBridge {
   private channel: BroadcastChannel | null = null;
   private peers = new Map<string, PeerPacket>();
   private onPeerUpdate: (peers: Array<PeerPacket>) => void;
+  private onRemoteHeka?: (preset: Exclude<HekaPreset, "NONE">, durationSec: number) => void;
 
-  constructor(onPeerUpdate: (peers: Array<PeerPacket>) => void) {
+  constructor(
+    onPeerUpdate: (peers: Array<PeerPacket>) => void,
+    onRemoteHeka?: (preset: Exclude<HekaPreset, "NONE">, durationSec: number) => void,
+  ) {
     this.nodeId = `SHEET-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     this.onPeerUpdate = onPeerUpdate;
+    this.onRemoteHeka = onRemoteHeka;
     if (typeof window !== "undefined" && "BroadcastChannel" in window) {
       this.channel = new BroadcastChannel("bio-lattice-cuc-32");
-      this.channel.onmessage = (ev: MessageEvent<PeerPacket>) => {
-        const pkt = ev.data;
-        if (!pkt || pkt.senderId === this.nodeId) return;
-        this.peers.set(pkt.senderId, pkt);
+      this.channel.onmessage = (ev: MessageEvent<MeshMessage>) => {
+        const msg = ev.data;
+        if (!msg || msg.senderId === this.nodeId) return;
+        if (msg.kind === "HEKA_CMD") {
+          this.onRemoteHeka?.(msg.preset, msg.durationSec);
+          return;
+        }
+        this.peers.set(msg.senderId, msg);
         this.pruneStale();
       };
     }
   }
 
-  broadcast(packet: Omit<PeerPacket, "senderId" | "timestamp">): void {
+  broadcast(packet: Omit<PeerPacket, "kind" | "senderId" | "timestamp">): void {
     if (!this.channel) return;
     this.channel.postMessage({
       ...packet,
+      kind: "STATE",
       senderId: this.nodeId,
       timestamp: Date.now(),
     });
     this.pruneStale();
+  }
+
+  broadcastHeka(preset: Exclude<HekaPreset, "NONE">, durationSec = 4.5): void {
+    if (!this.channel) return;
+    const cmd: HekaCommandPacket = {
+      kind: "HEKA_CMD",
+      senderId: this.nodeId,
+      preset,
+      durationSec,
+      timestamp: Date.now(),
+    };
+    this.channel.postMessage(cmd);
   }
 
   getActivePeers(): Array<PeerPacket> {
