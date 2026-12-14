@@ -106,7 +106,7 @@ const EMPTY: Telemetry = {
   capsuleHash: null,
   tripped: false,
   reason: "Within CUC bounds",
-  activeRunes: new Array(),
+  activeRunes: [],
   activePreset: "NONE",
   presetRemaining: 0,
   hekaStage: "IDLE",
@@ -122,10 +122,11 @@ export function LatticeBench() {
   const sceneRef = useRef<ScenarioId>("wound");
   const recordingRef = useRef(true);
   const meshEnabledRef = useRef(true);
+  const broadcastHekaRef = useRef(false);
   const meshRef = useRef<SheetMeshBridge | null>(null);
   const seamSideRef = useRef<PeerSeamSide | null>(null);
   const recorderRef = useRef<TimeSeriesRecorder>(new TimeSeriesRecorder());
-  const hist = useRef<Array<{ d: number; l: number }>>(new Array());
+  const hist = useRef<Array<{ d: number; l: number }>>([]);
 
   const [params, setParams] = useState<LatticeParams>({ ...DEFAULT_PARAMS });
   const [running, setRunning] = useState(true);
@@ -133,9 +134,10 @@ export function LatticeBench() {
   const [scene, setScene] = useState<ScenarioId>("wound");
   const [tel, setTel] = useState<Telemetry>(EMPTY);
   const [copied, setCopied] = useState(false);
-  const [peers, setPeers] = useState<Array<PeerPacket>>(new Array());
+  const [peers, setPeers] = useState<Array<PeerPacket>>([]);
   const [seamSide, setSeamSide] = useState<PeerSeamSide | null>(null);
   const [meshEnabled, setMeshEnabled] = useState(true);
+  const [broadcastHeka, setBroadcastHeka] = useState(false);
   const [recording, setRecording] = useState(true);
   const [sampleCount, setSampleCount] = useState(0);
   const sparkRef = useRef<HTMLCanvasElement | null>(null);
@@ -162,6 +164,10 @@ export function LatticeBench() {
   }, [recording]);
 
   useEffect(() => {
+    broadcastHekaRef.current = broadcastHeka;
+  }, [broadcastHeka]);
+
+  useEffect(() => {
     meshEnabledRef.current = meshEnabled;
     if (!meshEnabled && simRef.current) {
       simRef.current.setPeerBoundary(null);
@@ -176,23 +182,29 @@ export function LatticeBench() {
     simRef.current = sim;
     setTel(sim.sample());
 
-    const bridge = new SheetMeshBridge((activePeers) => {
-      setPeers(activePeers);
-      if (!meshEnabledRef.current || activePeers.length === 0) {
-        sim.setPeerBoundary(null);
-        seamSideRef.current = null;
-        setSeamSide(null);
-        return;
-      }
-      const primary = activePeers[0];
-      const side: PeerSeamSide = bridge.nodeId < primary.senderId ? "right" : "left";
-      const edgeV = side === "right" ? primary.leftEdgeV : primary.rightEdgeV;
-      sim.setPeerBoundary(edgeV, side, primary.custody === "Q_QUARANTINE");
-      seamSideRef.current = side;
-      setSeamSide(side);
-    });
+    const bridge = new SheetMeshBridge(
+      (activePeers) => {
+        setPeers(activePeers);
+        if (!meshEnabledRef.current || activePeers.length === 0) {
+          sim.setPeerBoundary(null);
+          seamSideRef.current = null;
+          setSeamSide(null);
+          return;
+        }
+        const primary = activePeers[0];
+        const side: PeerSeamSide = bridge.nodeId < primary.senderId ? "right" : "left";
+        const edgeV = side === "right" ? primary.leftEdgeV : primary.rightEdgeV;
+        sim.setPeerBoundary(edgeV, side, primary.custody === "Q_QUARANTINE");
+        seamSideRef.current = side;
+        setSeamSide(side);
+      },
+      (remotePreset, durationSec) => {
+        if (!meshEnabledRef.current || !broadcastHekaRef.current) return;
+        sim.triggerHekaPreset(remotePreset, durationSec);
+        setTel(sim.sample());
+      },
+    );
     meshRef.current = bridge;
-
     let raf = 0;
     let last = performance.now();
     let ui = 0;
@@ -251,7 +263,7 @@ export function LatticeBench() {
       cancelAnimationFrame(raf);
       bridge.close();
     };
-  }, new Array());
+  }, []);
 
   const applyScene = (id: ScenarioId) => {
     setScene(id);
@@ -260,13 +272,16 @@ export function LatticeBench() {
       setParams({ ...simRef.current.params });
       setTel(simRef.current.sample());
     }
-    hist.current = new Array();
+    hist.current = [];
   };
 
   const triggerHeka = (preset: Exclude<HekaPreset, "NONE">) => {
     if (!simRef.current) return;
     simRef.current.triggerHekaPreset(preset, 4.5);
     setTel(simRef.current.sample());
+    if (meshEnabledRef.current && broadcastHekaRef.current && meshRef.current) {
+      meshRef.current.broadcastHeka(preset, 4.5);
+    }
   };
 
   const poke = (clientX: number, clientY: number) => {
@@ -284,8 +299,7 @@ export function LatticeBench() {
 
   const globalQcuc =
     peers.length > 0
-      ? (tel.coherenceScore +
-          peers.reduce((acc, p) => acc + p.coherenceScore, 0)) /
+      ? (tel.coherenceScore + peers.reduce((acc, p) => acc + p.coherenceScore, 0)) /
         (peers.length + 1)
       : tel.coherenceScore;
 
@@ -304,6 +318,7 @@ export function LatticeBench() {
         peer_connected: tel.peerConnected,
         global_q_cuc: Number(globalQcuc.toFixed(6)),
         cooperative_quarantine_sync: params.peerQuarantineSync,
+        mesh_broadcast_heka: broadcastHeka,
       },
       heka_actuation: {
         active_preset: tel.activePreset,
@@ -423,7 +438,6 @@ export function LatticeBench() {
           </div>
         </div>
       </header>
-
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-line bg-surface px-3 py-2 font-mono text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <Radio className={`size-4 ${tel.peerConnected ? "text-accent" : "text-muted"}`} />
@@ -441,7 +455,19 @@ export function LatticeBench() {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBroadcastHeka((v) => !v)}
+            title="When ON, Heka actuation buttons fire across all coupled browser windows simultaneously"
+            className={`rounded border px-2 py-0.5 text-[11px] ${
+              broadcastHeka
+                ? "border-accent/40 bg-accent/15 text-accent"
+                : "border-line bg-surface-2 text-muted"
+            }`}
+          >
+            Broadcast Heka: {broadcastHeka ? "ON" : "OFF"}
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -534,7 +560,7 @@ export function LatticeBench() {
             <Legend swatch="bg-danger" label={`Severed (${tel.quarantinedCount})`} />
             <span className="font-mono">outer = Vᵢ · core = Mᵢ · edge = gᵢⱼ(ΔV)</span>
             <span className="ml-auto font-mono">
-              {COLS}×{ROWS} · 4-neighbor
+              {COLS}x{ROWS} · 4-neighbor
             </span>
           </div>
         </section>
@@ -544,11 +570,11 @@ export function LatticeBench() {
               <Readout
                 label="Spatial Drift D(t)"
                 value={tel.drift.toFixed(3)}
-                note={`gate ≤ ${params.driftGate.toFixed(2)}`}
+                note={`gate <= ${params.driftGate.toFixed(2)}`}
                 hot={tel.drift > params.driftGate}
               />
               <Readout
-                label="Fiedler λ₂(L)"
+                label="Fiedler lambda2(L)"
                 value={tel.lambda2.toFixed(3)}
                 note={`crit ${tel.lambda2Crit.toFixed(3)}`}
                 hot={tel.lambda2 < tel.lambda2Crit && scene !== "domains"}
@@ -567,11 +593,11 @@ export function LatticeBench() {
               />
             </div>
             <canvas ref={sparkRef} className="mt-3 h-16 w-full" aria-hidden />
-            <p className="mt-1 font-mono text-xs text-muted">teal D(t) · amber λ₂ · dashed D_gate</p>
+            <p className="mt-1 font-mono text-xs text-muted">teal D(t) · amber lambda2 · dashed D_gate</p>
             <Meter phase={tel.phase} amp={params.amp} />
           </Panel>
 
-          <Panel title="Heka Actuation (Sia → Hu → Heka)">
+          <Panel title="Heka Actuation (Sia -> Hu -> Heka)">
             <div className="mb-2 flex items-center justify-between rounded-lg border border-line bg-bg px-2.5 py-1.5 font-mono text-[11px]">
               <span className="text-muted">STAGE:</span>
               <span className={tel.hekaStage === "IDLE" ? "text-muted" : "text-accent"}>
@@ -678,7 +704,7 @@ export function LatticeBench() {
 
           <Panel title="Biophysical Parameters">
             <Slider
-              label="ATP Pump Bias h₀"
+              label="ATP Pump Bias h0"
               min={-0.5}
               max={0.0}
               step={0.01}
@@ -702,7 +728,7 @@ export function LatticeBench() {
               onChange={(gMax) => setParams({ ...params, gMax })}
             />
             <Slider
-              label="Voltage Gate ΔVc"
+              label="Voltage Gate deltaVc"
               min={0.15}
               max={1.5}
               step={0.02}
@@ -710,7 +736,7 @@ export function LatticeBench() {
               onChange={(deltaVc) => setParams({ ...params, deltaVc })}
             />
             <Slider
-              label="Bioelectric Noise σ_V"
+              label="Bioelectric Noise sigma_V"
               min={0}
               max={0.45}
               step={0.01}
@@ -726,10 +752,10 @@ export function LatticeBench() {
           COUPLED FAST-SLOW EQUATIONS & CUC INVARIANTS (MODULES 9 & 10)
         </h2>
         <p className="mt-2 font-mono text-xs leading-relaxed text-fg sm:text-sm">
-          τ_V dVᵢ/dt = αVᵢ − βVᵢ³ + (h₀ + A cos(ωt)) + γMᵢ − Σ Lᵢⱼ(V)Vⱼ + u_Heka + σ_V η_V
+          tau_V dV_i/dt = alpha V_i - beta V_i^3 + (h_0 + A cos(omega t)) + gamma M_i - sum L_ij(V)V_j + u_Heka + sigma_V eta_V
         </p>
         <p className="mt-1 font-mono text-xs leading-relaxed text-muted sm:text-sm">
-          τ_M dMᵢ/dt = μMᵢ − νMᵢ³ + κVᵢ + σ_M η_M · gᵢⱼ(ΔV) = g_max / (1 + exp(k(|Vᵢ − Vⱼ| − ΔV_c)))
+          tau_M dM_i/dt = mu M_i - nu M_i^3 + kappa V_i + sigma_M eta_M · g_ij(deltaV) = g_max / (1 + exp(k(|V_i - V_j| - deltaV_c)))
         </p>
       </section>
     </div>
@@ -876,7 +902,6 @@ function paint(
 
   const pos = (x: number, y: number) => [pad + (x + 0.5) * cw, pad + (y + 0.5) * ch] as const;
 
-  // Glowing P2P seam indicator on coupled left or right edge
   if (seamSide) {
     const seamX = seamSide === "right" ? w - pad + 4 : pad - 4;
     const pulse = 0.55 + 0.35 * Math.sin(sim.t * 5.0);
@@ -951,19 +976,19 @@ function paint(
 
 function voltageColor(v: number): string {
   const t = Math.max(0, Math.min(1, (v + 1) / 2));
-  const hyper = new Array(26, 168, 160);
-  const mid = new Array(28, 48, 62);
-  const depol = new Array(224, 160, 69);
+  const hyper: [number, number, number] =;
+  const mid: [number, number, number] =;
+  const depol: [number, number, number] =;
   const c = t < 0.5 ? mix(hyper, mid, t / 0.5) : mix(mid, depol, (t - 0.5) / 0.5);
   return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
 }
 
-function mix(a: Array<number>, b: Array<number>, t: number): Array<number> {
-  return new Array(
+function mix(a: [number, number, number], b: [number, number, number], t: number): [number, number, number] {
+  return [
     Math.round(a[0] + (b[0] - a[0]) * t),
     Math.round(a[1] + (b[1] - a[1]) * t),
     Math.round(a[2] + (b[2] - a[2]) * t),
-  );
+  ];
 }
 
 function paintSpark(
@@ -986,12 +1011,12 @@ function paintSpark(
   ctx.clearRect(0, 0, w, h);
   const gateY = h - (params.driftGate / 0.6) * h;
   ctx.strokeStyle = "rgba(138, 160, 173, 0.45)";
-  ctx.setLineDash(new Array(3, 3));
+  ctx.setLineDash([3, 3]);
   ctx.beginPath();
   ctx.moveTo(0, gateY);
   ctx.lineTo(w, gateY);
   ctx.stroke();
-  ctx.setLineDash(new Array());
+  ctx.setLineDash([]);
   strokeSeries(ctx, hist.map((p) => p.d), w, h, 0.55, "#2ec4b6");
   strokeSeries(ctx, hist.map((p) => p.l), w, h, 1.6, "#e0a045");
 }
