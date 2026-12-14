@@ -4,8 +4,10 @@ import {
   Check,
   CircleDot,
   Copy,
+  Download,
   Pause,
   Play,
+  Radio,
   RotateCcw,
   Scissors,
   ShieldAlert,
@@ -25,6 +27,11 @@ import {
   type ScenarioId,
   type Telemetry,
 } from "../lib/sim";
+import {
+  SheetMeshBridge,
+  TimeSeriesRecorder,
+  type PeerPacket,
+} from "../lib/p2p";
 
 type Tool = "lesion" | "structural" | "regen";
 
@@ -103,6 +110,7 @@ const EMPTY: Telemetry = {
   presetRemaining: 0,
   hekaStage: "IDLE",
   quarantinedCount: 0,
+  peerConnected: false,
 };
 
 export function LatticeBench() {
@@ -111,13 +119,23 @@ export function LatticeBench() {
   const paramsRef = useRef<LatticeParams>({ ...DEFAULT_PARAMS });
   const runningRef = useRef(true);
   const toolRef = useRef<Tool>("lesion");
+  const sceneRef = useRef<ScenarioId>("wound");
+  const recordingRef = useRef(true);
+  const meshEnabledRef = useRef(true);
+  const meshRef = useRef<SheetMeshBridge | null>(null);
+  const recorderRef = useRef<TimeSeriesRecorder>(new TimeSeriesRecorder());
   const hist = useRef<Array<{ d: number; l: number }>>(new Array());
+
   const [params, setParams] = useState<LatticeParams>({ ...DEFAULT_PARAMS });
   const [running, setRunning] = useState(true);
   const [tool, setTool] = useState<Tool>("lesion");
   const [scene, setScene] = useState<ScenarioId>("wound");
   const [tel, setTel] = useState<Telemetry>(EMPTY);
   const [copied, setCopied] = useState(false);
+  const [peers, setPeers] = useState<Array<PeerPacket>>(new Array());
+  const [meshEnabled, setMeshEnabled] = useState(true);
+  const [recording, setRecording] = useState(true);
+  const [sampleCount, setSampleCount] = useState(0);
   const sparkRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -134,10 +152,38 @@ export function LatticeBench() {
   }, [tool]);
 
   useEffect(() => {
+    sceneRef.current = scene;
+  }, [scene]);
+
+  useEffect(() => {
+    recordingRef.current = recording;
+  }, [recording]);
+
+  useEffect(() => {
+    meshEnabledRef.current = meshEnabled;
+    if (!meshEnabled && simRef.current) {
+      simRef.current.setPeerBoundary(null);
+    }
+  }, [meshEnabled]);
+
+  useEffect(() => {
     const sim = new LatticeSim(paramsRef.current);
     sim.load("wound");
     simRef.current = sim;
     setTel(sim.sample());
+
+    const bridge = new SheetMeshBridge((activePeers) => {
+      setPeers(activePeers);
+      if (!meshEnabledRef.current || activePeers.length === 0) {
+        sim.setPeerBoundary(null);
+        return;
+      }
+      const primary = activePeers[0];
+      const side = bridge.nodeId < primary.senderId ? "right" : "left";
+      const edgeV = side === "right" ? primary.leftEdgeV : primary.rightEdgeV;
+      sim.setPeerBoundary(edgeV, side, primary.custody === "Q_QUARANTINE");
+    });
+    meshRef.current = bridge;
 
     let raf = 0;
     let last = performance.now();
@@ -173,11 +219,30 @@ export function LatticeBench() {
         if (hist.current.length > 160) hist.current.shift();
         setTel(sample);
         paintSpark(sparkRef.current, hist.current, paramsRef.current);
+
+        if (meshEnabledRef.current && meshRef.current) {
+          meshRef.current.broadcast({
+            scenario: sceneRef.current,
+            custody: sample.custody,
+            coherenceScore: sample.coherenceScore,
+            drift: sample.drift,
+            rightEdgeV: sim.getRightEdgeV(),
+            leftEdgeV: sim.getLeftEdgeV(),
+          });
+        }
+
+        if (recordingRef.current && runningRef.current) {
+          recorderRef.current.push(sample, sceneRef.current, sample.peerConnected);
+          setSampleCount(recorderRef.current.count());
+        }
       }
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      bridge.close();
+    };
   }, new Array());
 
   const applyScene = (id: ScenarioId) => {
@@ -213,10 +278,16 @@ export function LatticeBench() {
     const packet = {
       schema_version: "1.0.0",
       kernel: "Lumen-Hoshi-CUC-32",
-      rig_id: "BIO-LATTICE-WEB-V1",
+      rig_id: meshRef.current?.nodeId ?? "BIO-LATTICE-WEB-V1",
       scenario: scene,
       custody_state: tel.custody,
       sigillum_sha256: tel.capsuleHash,
+      p2p_mesh: {
+        enabled: meshEnabled,
+        peer_count: peers.length,
+        peer_connected: tel.peerConnected,
+        cooperative_quarantine_sync: params.peerQuarantineSync,
+      },
       heka_actuation: {
         active_preset: tel.activePreset,
         heka_stage: tel.hekaStage,
@@ -239,6 +310,11 @@ export function LatticeBench() {
     navigator.clipboard.writeText(JSON.stringify(packet, null, 2));
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
+  };
+
+  const clearLog = () => {
+    recorderRef.current.clear();
+    setSampleCount(0);
   };
 
   const tripped = tel.tripped;
@@ -277,16 +353,100 @@ export function LatticeBench() {
               </span>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={exportLedgerPacket}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 font-mono text-xs text-fg hover:border-accent"
-          >
-            {copied ? <Check className="size-3.5 text-accent" /> : <Copy className="size-3.5 text-muted" />}
-            {copied ? "Copied CUC-32 Ledger JSON" : "Copy ClaimLedger JSON"}
-          </button>
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setRecording((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs ${
+                recording
+                  ? "border-accent/50 bg-accent/15 text-accent"
+                  : "border-line bg-surface text-muted"
+              }`}
+            >
+              <span
+                className={`size-2 rounded-full ${
+                  recording ? "animate-pulse bg-accent" : "bg-muted"
+                }`}
+              />
+              {recording ? `REC (${sampleCount})` : `PAUSED (${sampleCount})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => recorderRef.current.downloadCSV()}
+              disabled={sampleCount === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-xs text-fg hover:border-accent disabled:opacity-40"
+            >
+              <Download className="size-3.5 text-accent" />
+              CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => recorderRef.current.downloadJSON()}
+              disabled={sampleCount === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-xs text-fg hover:border-accent disabled:opacity-40"
+            >
+              <Download className="size-3.5 text-accent" />
+              JSON
+            </button>
+            <button
+              type="button"
+              onClick={clearLog}
+              disabled={sampleCount === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1.5 font-mono text-xs text-muted hover:text-fg disabled:opacity-40"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={exportLedgerPacket}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 font-mono text-xs text-fg hover:border-accent"
+            >
+              {copied ? <Check className="size-3.5 text-accent" /> : <Copy className="size-3.5 text-muted" />}
+              {copied ? "Copied JSON" : "Copy ClaimLedger"}
+            </button>
+          </div>
         </div>
       </header>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-line bg-surface px-3 py-2 font-mono text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <Radio className={`size-4 ${tel.peerConnected ? "text-accent" : "text-muted"}`} />
+          <span className="text-accent">MULTI-SHEET P2P MESH:</span>
+          <span className="text-fg">
+            {!meshEnabled
+              ? "ISOLATED (Mesh Disabled)"
+              : peers.length > 0
+                ? `COUPLED (${peers.length} peer tab${peers.length > 1 ? "s" : ""} · ${peers[0].senderId} [${peers[0].custody}])`
+                : "LISTENING (Open a 2nd browser tab to couple tissue sheets)"}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              setParams({ ...params, peerQuarantineSync: !params.peerQuarantineSync })
+            }
+            className={`rounded border px-2 py-0.5 text-[11px] ${
+              params.peerQuarantineSync
+                ? "border-accent/40 bg-accent/15 text-accent"
+                : "border-line bg-surface-2 text-muted"
+            }`}
+          >
+            Co-op Quarantine: {params.peerQuarantineSync ? "ON" : "OFF"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMeshEnabled((v) => !v)}
+            className={`rounded border px-2 py-0.5 text-[11px] ${
+              meshEnabled
+                ? "border-accent bg-accent text-accent-ink"
+                : "border-line bg-surface-2 text-fg"
+            }`}
+          >
+            {meshEnabled ? "Mesh Active" : "Mesh Off"}
+          </button>
+        </div>
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-line bg-surface px-3 py-2 font-mono text-xs">
         <span className="inline-flex items-center gap-2 text-accent">
