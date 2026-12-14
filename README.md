@@ -1,88 +1,68 @@
-# BIO-LATTICE // Coherence Under Constraint (`CUC-32`)
+# Coherence Mathematics (`fource-a-coherence-math`)
 
-An interactive morphogenetic circuit workbench modeling coupled bioelectric–epigenetic tissue dynamics under **Coherence Under Constraint (CUC)**, `ClaimLedger` epistemic custody gates (`Q0` → `Q5`), `Lumen-Hoshi-CUC-32` signed rune telemetry, **Heka–Ma'at** operator actuation presets, **Multi-Sheet P2P (`BroadcastChannel`)** tissue coupling, and native **Web Crypto SHA-256 (`Sigillum ᛪ`)** capsule sealing.
+**Constrained Relational Persistence, Basin Equivalence, and Typed Claim Verification (Fource-A Curriculum & Engine)**
 
-* **Live Workbench:** [thefourceprinciples.github.io/bio-lattice-cuc/](https://github.io)
-* **Foundational Mathematical Framework:** [thefourceprinciples/fource-a-coherence-math](https://github.com) — Core CUC theorems, Modules 9 & 10 coupled fast–slow derivations, and QECC / `ClaimLedger` formalisms.
-* **Clinical & Biophysical User Guide:** [docs/CLINICAL_USER_GUIDE.md](docs/CLINICAL_USER_GUIDE.md) — Physiological mappings, disease scenarios, diagnostic rune definitions, and clinical parallels.
-* **Heka–Ma'at Architectural Specification:** [docs/HEKA_MAAT_SPEC.md](docs/HEKA_MAAT_SPEC.md) — Cosmological-to-dynamical mapping and the three-stage *Sia → Hu → Heka* actuation protocol.
+[![DOI](PROTO://zenodo.org/badge/github/1490625821.svg)](PROTO://doi.org/10.5281/zenodo.25031401)
 
----
+**Status:** `DOI: 10.5281/zenodo.25031401` &bull; `CI & Provenance: 29/29 Passing` &bull; `Preprints: Papers I–III (LaTeX)` &bull; `License: AGPL-3.0`
 
-## 1. Core Mathematical & Biophysical Architecture (`src/lib/sim.ts`)
-
-1. **Coupled Fast–Slow Bistable Dynamics ($18 \times 12$, $N = 216$):**
-   * **Fast Bioelectric Potential ($V_i(t)$):**
-     $$\tau_V \frac{dV_i}{dt} = \alpha V_i - \beta V_i^3 + \big(h_0 + A\cos(\omega t)\big) + \gamma M_i - \sum_j L_{ij}(V)V_j + u_{\text{Heka}}(i,t) + \sigma_V \eta_V$$
-   * **Slow Epigenetic Memory ($M_i(t)$):**
-     $$\tau_M \frac{dM_i}{dt} = \mu M_i - \nu M_i^3 + \kappa V_i + \sigma_M \eta_M$$
-   * **Voltage-Gated Connexin Gap Junctions:**
-     $$g_{ij}(\Delta V_{ij}) = \begin{cases} 0, & \text{if } i \text{ or } j \text{ is quarantined} \\ \dfrac{g_{\max}}{1 + \exp\big(k(|V_i - V_j| - \Delta V_c)\big)}, & \text{otherwise} \end{cases}$$
-
-2. **Analytical Bifurcation Thresholds:**
-   * **Bioenergetic Saddle-Node Collapse ($h_{\text{crit}}$):**
-     $$h_{\text{crit}} = -\frac{2}{3\sqrt{3\beta}}\left(\alpha + \frac{\gamma\kappa}{|a_M|}\right)^{3/2}$$
-   * **Spatial Decoherence Threshold ($\lambda_{2,\text{crit}}$):**
-     $$\lambda_2(\mathbf{L}) > \lambda_{2,\text{crit}} = a_V + \frac{\gamma\kappa}{|a_M|}$$
-
-3. **CUC-32 `ClaimLedger` & Web Crypto SHA-256 Sealing:**
-   * Enforces the drift gate $D(t) \le 0.150$ (`Tenebris ᛰ`), 4-quadrant QECC recoverability $R(q) \ge 0.50$ (`Nexus ᛡ`), mitochondrial ATP margin (`Energa ᚬ`), and cross-layer alignment `Harmonia ᛯ` ($H \ge 0.85$).
-   * Seals verified `Q5_SEALED` states via `crypto.subtle.digest("SHA-256", ...)` (`Sigillum ᛪ`) and routes breached regimes to `Q_QUARANTINE` (`Algiz ᛉ`).
+<blockquote>
+  <strong>Live Interactive Playgrounds:</strong><br>
+  &bull; <strong>Core Algebra &amp; Sheaf Playground:</strong> Visit <a href="PROTO://thefourceprinciples.github.io/fource-a-coherence-math/"><code>thefourceprinciples.github.io/fource-a-coherence-math/</code></a> to test constrained operator clipping (&star;<sub>K</sub>), tropical min-plus shortest paths (A*), and sheaf overlap obstruction gluing.<br>
+  &bull; <strong>Morphogenetic Bio-Lattice Workbench (Modules 9 &amp; 10):</strong> Visit <a href="PROTO://thefourceprinciples.github.io/bio-lattice-cuc/"><code>thefourceprinciples.github.io/bio-lattice-cuc/</code></a> (<a href="PROTO://GH_HOST/thefourceprinciples/bio-lattice-cuc">repository</a>) to simulate coupled fast&ndash;slow bioelectric&ndash;epigenetic tissue sheets, Heka&ndash;Ma&rsquo;at phase-locking, and multi-window P2P seam coupling.
+</blockquote>
 
 ---
 
-## 2. Heka–Ma'at Actuation Loop (`Sia → Hu → Heka`)
+## Overview
+Classical algebra begins with pointwise equality ($x = y$) and assumes flat, lossless, unconstrained operations. **Coherence Mathematics (Fource-A)** generalizes classical algebra for systems governed by active constraints, boundary saturation, path dependence, and multi-lens observation.
 
-Each operator intervention executes a closed 4.5-second control cycle (**Sia** Diagnostic Sensing $\to$ **Hu** Command Formulation $\to$ **Heka** Physical Actuation):
+In this framework, classical equality emerges as the zero-width basin limit of **Basin Equivalence** ($x \sim_K y$), where distinct states settle into the same coherent identity-region under constraint regime $K$.
 
-| Preset | Biophysical & Clinical Mechanism | Primary Use Case |
-| :--- | :--- | :--- |
-| **Ma'at Sustain Pump** (`MAAT_SUSTAIN_PUMP`) | Injects $+0.28$ metabolic hyperpolarizing bias toward $V_i^*$, boosts gap-junction coupling by $1.3\times$, and restores settled cells. | Rescuing **ATP collapse** and accelerating slow wound closure. |
-| **Ren Resonant Lock** (`REN_RESONANT_LOCK`) | Applies narrow-band harmonic entrainment matched to the lattice's 2D Fiedler eigenmode (`eigenAddress[i]`) plus attractor pull. | Breaking stubborn **Epigenetic lag (`memory`)** via frequency-matched electroceutical pacing. |
-| **Knot-Sever Quarantine** (`KNOT_SEVER_QUARANTINE`) | Zeroes out connexin conductances ($g_{ij} \to 0$) around cells exceeding `1.35 * driftGate` or polarity inversion. | Containing runaway focal lesions before they trigger global `Q_QUARANTINE`. |
----
-
-## 3. Multi-Sheet P2P Mesh & Time-Series Telemetry (`src/lib/p2p.ts`)
-
-* **Zero-Server Multi-Window Organ Coupling (`BroadcastChannel("bio-lattice-cuc-32")`):** Open two side-by-side browser windows on the same origin to couple two \(18 \times 12\) sheets edge-to-edge into a unified \(36 \times 12\) tissue sheet via seam gap junctions \(g_{ij}(\Delta V_{\text{peer}})\).
-* **Glowing Seam Indicator & Global \(Q_{\text{CUC}}\):** Automatically assigns `LEFT` and `RIGHT` seam roles, renders a pulsing cyan/red seam bar along the coupled canvas edge, and computes a live combined **`GLOBAL Q_CUC`** coherence score across connected windows.
-* **Mesh Governance Toggles:**
-  * **`Broadcast Heka` (`OFF` / `ON`):** Keep `OFF` to study physical ion-channel wave propagation across the seam, or toggle `ON` to fire Heka actuation presets across all coupled windows simultaneously.
-  * **`Co-op Quarantine` (`ON` / `OFF`):** Gates off seam conductance and triggers a blast-radius quarantine alert if a connected peer trips into `Q_QUARANTINE`.
-* **Live CSV & JSON Recorder:** Logs longitudinal telemetry (`t_hours`, `drift_Dt`, `fiedler_lambda2`, `atp_margin`, `phase_lock_cvm`, `coherence_C`, `peer_connected`, and `sigillum_sha256`) for one-click `.csv` or `.json` download.
-
-### Testing Two Coupled Tissue Sheets
-1. Open [thefourceprinciples.github.io/bio-lattice-cuc/](https://github.io) in **Window A** (snap to the left half of your screen).
-2. Open the same URL in a separate **Window B** (snap to the right half of your screen so both animation loops stay active at 60fps).
-3. Verify the **`MULTI-SHEET P2P MESH`** banner reads **`COUPLED [LEFT/RIGHT SEAM]`** with a glowing seam bar along the shared canvas edge and a live **`GLOBAL Q_CUC`** readout.
-4. Paint a lesion along the shared seam or trigger **`ATP collapse`** in one window to observe cross-window voltage diffusion and cooperative quarantine clamping.
+### Core Operator Kernel (*Compose. Constrain. Stabilize.*)
+$$x \star_K y = R_K\!\left(\Pi_K(m(x, y))\right)$$
+* **$m(x, y)$**: Raw, unconstrained coupling.
+* **$\Pi_K$**: Constraint projection into the admissible region $F(K)$.
+* **$R_K$**: Stabilization flow into a local attractor basin.
 
 ---
 
-## 4. Repository Structure & Local Development
+## Repository Map
 
-```text
-├── docs/
-│   ├── CLINICAL_USER_GUIDE.md   # Clinical & physiological interpretation guide
-│   └── HEKA_MAAT_SPEC.md        # Heka–Ma'at cosmological & control specification
-├── src/
-│   ├── components/
-│   │   └── LatticeBench.tsx     # Interactive canvas, HUD, Heka controls & mesh bar
-│   └── lib/
-│       ├── sim.ts               # Coupled fast–slow PDE solver, Fiedler λ₂ & SHA-256 Sigillum
-│       └── p2p.ts               # BroadcastChannel multi-sheet bridge & CSV/JSON recorder
-└── README.md
-```
+### 1. Academic Preprints, Benchmarks & Falsification Protocol
+* <a href="paper/PAPER_01_PREPRINT.tex"><code>paper/PAPER_01_PREPRINT.tex</code></a> &mdash; <strong>Paper I:</strong> <em>Constrained Relational Persistence: Toward an Operational Algebra of Structural Survival Under Transformation</em> (auto-compiled to PDF via GitHub Actions).
+* <a href="paper/PAPER_02_PREPRINT.tex"><code>paper/PAPER_02_PREPRINT.tex</code></a> &mdash; <strong>Paper II:</strong> <em>Cross-Domain Benchmarks of Constrained Relational Persistence Across Dynamical, Network, and Cellular Systems</em> (auto-compiled to PDF via GitHub Actions).
+* <a href="paper/PAPER_03_PREPRINT.tex"><code>paper/PAPER_03_PREPRINT.tex</code></a> &mdash; <strong>Paper III:</strong> <em>Epistemic Invariance vs. Ontic Structural Realism: Bounding Ontology Under Constrained Relational Persistence</em> (auto-compiled to PDF via GitHub Actions).
+* <a href="docs/PAPER_02_BENCHMARKS.md"><code>docs/PAPER_02_BENCHMARKS.md</code></a> &mdash; OSF Preregistration Protocol, null-reconstruction controls ($H_0$), and turnover horizon notes.
+* <a href="docs/CALIBRATION_AUDIT_LOG.md"><code>docs/CALIBRATION_AUDIT_LOG.md</code></a> &mdash; Transparent fail-state and parameter calibration log (<strong>CAL-01&ndash;CAL-05</strong>).
+* <a href="docs/FOURCE_KILL_BOX.md"><code>docs/FOURCE_KILL_BOX.md</code></a> &mdash; Explicit falsification criteria (<strong>F1&ndash;F6</strong>) and AI collaboration / SAR controls.
+* <a href="docs/RELEASE_CHECKLIST.md"><code>docs/RELEASE_CHECKLIST.md</code></a> &mdash; Zenodo DOI minting, OSF registration, and arXiv submission guide.
+* <a href="CITATION.cff"><code>CITATION.cff</code></a> &mdash; Machine-readable APA and BibTeX citation metadata.
 
-### Run Locally
+### 2. Self-Contained Reference Curriculum & Problem Sets (`MATH 240` Draft Syllabus)
+* <a href="curriculum/syllabus.md"><code>curriculum/syllabus.md</code></a> &mdash; Master syllabus &amp; side-by-side mapping against standard college algebra.
+* <a href="curriculum/module_01_basins.md">Module 1: From Pointwise Equality to Coherence Basins</a>
+* <a href="curriculum/module_02_operator_kernel.md">Module 2: The Constrained Operator Kernel (&star;<sub>K</sub>)</a>
+* Module 3: Constraint-Relative Identity, Inverses, and Hysteresis</a>
+* <a href="curriculum/module_04_boundaries_dynamics.md">Module 4: Inequalities, Boundaries, and Projected Dynamics</a>
+* <a href="curriculum/module_05_tropical_paths.md">Module 5: Monomials, Tropical Semirings, and Path Algebra</a>
+* <a href="curriculum/module_06_morphisms_functors.md">Module 6: Morphisms, Functors, and Controlled Aperture</a>
+* <a href="curriculum/module_07_sheaves_obstructions.md">Module 7: Systems of Equations as Sheaves, Stacks, and Obstructions</a>
+* <a href="curriculum/module_08_claim_calculus.md">Module 8: Computational Lab &mdash; Typed Claim Calculus &amp; Cryptographic Ledger</a>
+* <a href="docs/SOLUTIONS_MANUAL.md"><code>docs/SOLUTIONS_MANUAL.md</code></a> &mdash; Complete analytical and computational solutions for Problem Sets 1&ndash;8.
 
-```bash
-npm install
-npm run dev
-```
+### 3. Reference Python Engine & Cryptographic Ledger (`src/coherence_math/`)
+* <strong><code>kernel.py</code></strong> &mdash; Constrained operator &star;<sub>K</sub>, basin equivalence, 53.67% associativity audit, and sufficient-statistic monoid restoration.
+* <strong><code>tropical.py</code></strong> &mdash; Multiplicative-to-additive distortion isomorphism $E(c) = -\log c$, min-plus matrix closure $A^*$, and weighted geometric coherence $G_w(x)$.
+* <strong><code>dynamics.py</code></strong> &mdash; Projected Dynamical Systems ($\dot{x} = \Pi_K(x, -\nabla E(x))$), Moreau cone decomposition, Variational Inequalities, and Control Barrier Functions (CBFs).
+* <strong><code>sheaf.py</code></strong> &mdash; Graded morphisms, &Ccaron;ech overlap gluing, stack triple-overlap cocycles (&Omega;<sub>ijk</sub>), <code>ObstructionLedger</code>, and Selmer cubic local-to-global audit.
+* <strong><code>ledger.py</code></strong> &mdash; Event-sourced SQLite Typed Claim Calculus enforcing the <strong>Non-Promotion Law</strong> with SHA-256 parent-hash chaining.
+* <strong><code>benchmarks.py</code></strong> &mdash; Cross-domain preregistered sweeps (Kuramoto turnover, dynamic graph replacement, Rule 110 glider CA, and bimodal sheaf cover).
+* <a href="examples/algebra_vs_fource.py"><code>examples/algebra_vs_fource.py</code></a> &mdash; Runnable capstone demonstration contrasting classical algebra against Fource-A.
+* **`self_model.py`** — Closed-loop recursive self-monitoring (`SelfCoherenceMonitor`) measuring internal discrepancy $\Delta_{\text{self}}$ under Kill Box F6 restraint.
+* **`guardrail.py`** — Runtime anti-hallucination filter (`CoherenceGuardrail`) enforcing witness carriers and $\Delta_{\text{self}}$ checks before output delivery.
+* [`examples/ai_guardrail_demo.py`](examples/ai_guardrail_demo.py) — Runnable CLI audit demonstrating `CoherenceGuardrail` filtering AI metacognition claims in real time.
+* <a href="PROVENANCE.sha256"><code>PROVENANCE.sha256</code></a> &mdash; Automated cryptographic checksum manifest updated on every commit.
 
-### Build for Production
-
-```bash
-npm run build
-```
+### 4. Companion Morphogenetic Simulation (`bio-lattice-cuc` — Modules 9 & 10)
+* <a href="PROTO://GH_HOST/thefourceprinciples/bio-lattice-cuc"><strong><code>thefourceprinciples/bio-lattice-cuc</code></strong></a> (<a href="PROTO://thefourceprinciples.github.io/bio-lattice-cuc/">Live Workbench</a>) &mdash; Interactive browser PDE solver and `Lumen-Hoshi-CUC-32` telemetry workbench applying CUC invariants ($D(t) \le 0.150$, Fiedler $\lambda_2(\mathbf{L}) > \lambda_{2,\text{crit}}$, saddle-node threshold $h_{\text{crit}}$, and 4-quadrant QECC recoverability) to a coupled $18 \times 12$ bioelectric&ndash;epigenetic tissue lattice with Web Crypto SHA-256 `Sigillum` sealing, Heka&ndash;Ma&rsquo;at operator actuation presets, and zero-server `BroadcastChannel` multi-window tissue coupling (<a href="PROTO://GH_HOST/thefourceprinciples/bio-lattice-cuc/blob/main/docs/CLINICAL_USER_GUIDE.md">Clinical Guide</a> &bull; <a href="PROTO://GH_HOST/thefourceprinciples/bio-lattice-cuc/blob/main/docs/HEKA_MAAT_SPEC.md">Heka&ndash;Ma&rsquo;at Spec</a>).
