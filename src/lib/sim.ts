@@ -9,6 +9,14 @@ export type CustodyState =
   | "Q5_SEALED"
   | "Q_QUARANTINE";
 
+export type HekaPreset =
+  | "NONE"
+  | "MAAT_SUSTAIN_PUMP"
+  | "REN_RESONANT_LOCK"
+  | "KNOT_SEVER_QUARANTINE";
+
+export type HekaStage = "IDLE" | "SIA_SENSING" | "HU_COMMAND" | "HEKA_ACTUATION";
+
 export type RuneFlag = {
   id: number;
   glyph: string;
@@ -85,8 +93,11 @@ export type Telemetry = {
   tripped: boolean;
   reason: string;
   activeRunes: Array<RuneFlag>;
+  activePreset: HekaPreset;
+  presetRemaining: number;
+  hekaStage: HekaStage;
+  quarantinedCount: number;
 };
-
 type RNG = () => number;
 
 function mulberry32(seed: number): RNG {
@@ -110,7 +121,9 @@ function idx(x: number, y: number): number {
   return y * COLS + x;
 }
 
-export async function computeSigillumSha256(payload: Record<string, unknown>): Promise<string> {
+export async function computeSigillumSha256(
+  payload: Record<string, unknown>,
+): Promise<string> {
   const canonical = JSON.stringify(payload, Object.keys(payload).sort());
   const bytes = new TextEncoder().encode(canonical);
   const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
@@ -122,11 +135,18 @@ export class LatticeSim {
   readonly V = new Float64Array(N);
   readonly M = new Float64Array(N);
   readonly target = new Float64Array(N);
+  readonly quarantined = new Uint8Array(N);
+  readonly eigenAddress = new Float64Array(N);
+
   params: LatticeParams;
   t = 0;
   scenario: ScenarioId = "wound";
   custody: CustodyState = "Q0_HYPOTHESIS";
   capsuleHash: string | null = null;
+  activePreset: HekaPreset = "NONE";
+  presetRemaining = 0;
+
+  private presetDuration = 0;
   private sealingInFlight = false;
   private rng: RNG = mulberry32(1);
   private lambda2 = 0.08;
@@ -135,6 +155,13 @@ export class LatticeSim {
 
   constructor(params: LatticeParams = DEFAULT_PARAMS) {
     this.params = { ...params };
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        this.eigenAddress[idx(x, y)] =
+          Math.cos((Math.PI * (x + 0.5)) / COLS) *
+          Math.cos((Math.PI * (y + 0.5)) / ROWS);
+      }
+    }
     this.load("wound");
   }
 
@@ -147,6 +174,10 @@ export class LatticeSim {
     this.custody = "Q0_HYPOTHESIS";
     this.capsuleHash = null;
     this.sealingInFlight = false;
+    this.activePreset = "NONE";
+    this.presetRemaining = 0;
+    this.presetDuration = 0;
+    this.quarantined.fill(0);
 
     if (id === "atp_collapse") {
       this.params = { ...this.params, h0: -0.05, amp: 0.04 };
@@ -158,10 +189,7 @@ export class LatticeSim {
     for (let y = 0; y < ROWS; y++) {
       for (let x = 0; x < COLS; x++) {
         const i = idx(x, y);
-        let star = -0.95;
-        if (id === "domains") {
-          star = x < COLS * 0.5 ? -0.95 : 0.95;
-        }
+        const star = id === "domains" ? (x < COLS * 0.5 ? -0.95 : 0.95) : -0.95;
         this.target[i] = star;
         const j = gauss(rng) * 0.04;
         this.V[i] = star + j;
@@ -176,6 +204,44 @@ export class LatticeSim {
       this.lesionDisk(5.0, 4.0, 2.5, 0.65, 0.92);
     }
     this.lambda2 = this.measureLambda();
+  }
+
+  triggerHekaPreset(preset: Exclude<HekaPreset, "NONE">, durationSec = 4.5): void {
+    this.activePreset = preset;
+    this.presetDuration = durationSec;
+    this.presetRemaining = durationSec;
+
+    if (preset === "KNOT_SEVER_QUARANTINE") {
+      this.applyKnotSevering();
+    } else if (preset === "MAAT_SUSTAIN_PUMP") {
+      for (let i = 0; i < N; i++) {
+        if (this.quarantined[i] && Math.abs(this.V[i] - this.target[i]) < 0.45) {
+          this.quarantined[i] = 0;
+        }
+      }
+    }
+  }
+
+  private applyKnotSevering(): void {
+    for (let i = 0; i < N; i++) {
+      const ev = (this.V[i] - this.target[i]) * 0.5;
+      const em = (this.M[i] - this.target[i]) * 0.5;
+      const cellDrift = 0.65 * ev * ev + 0.35 * em * em;
+      if (
+        cellDrift > this.params.driftGate * 1.35 ||
+        Math.sign(this.V[i]) !== Math.sign(this.target[i])
+      ) {
+        this.quarantined[i] = 1;
+      }
+    }
+  }
+
+  private resolveHekaStage(): HekaStage {
+    if (this.activePreset === "NONE" || this.presetDuration <= 0) return "IDLE";
+    const ratio = 1 - this.presetRemaining / this.presetDuration;
+    if (ratio < 0.2) return "SIA_SENSING";
+    if (ratio < 0.45) return "HU_COMMAND";
+    return "HEKA_ACTUATION";
   }
 
   lesionDisk(cx: number, cy: number, radius: number, v = 0.95, m = 0.85): void {
@@ -205,12 +271,12 @@ export class LatticeSim {
       }
     }
   }
-
   computeBifurcations(): { hCrit: number; lambda2Crit: number; atpMargin: number } {
     const p = this.params;
     const absAm = Math.max(0.1, Math.abs(p.mu - 3 * p.nu * 1.0));
     const alphaEff = Math.max(0.01, p.alpha + (p.gamma * p.kappa) / absAm);
-    const hCrit = -(2 / (3 * Math.sqrt(3 * Math.max(0.05, p.beta)))) * Math.pow(alphaEff, 1.5);
+    const hCrit =
+      -(2 / (3 * Math.sqrt(3 * Math.max(0.05, p.beta)))) * Math.pow(alphaEff, 1.5);
 
     let meanV = 0;
     for (let i = 0; i < N; i++) meanV += this.V[i];
@@ -221,18 +287,32 @@ export class LatticeSim {
 
     return { hCrit, lambda2Crit, atpMargin };
   }
+
   step(dt: number): void {
     const safeDt = Math.max(0.001, Math.min(0.05, Number.isFinite(dt) ? dt : 0.016));
     const p = this.params;
-    const { V, M, target } = this;
+    const { V, M, target, quarantined } = this;
     const nextV = new Float64Array(N);
     const nextM = new Float64Array(N);
     const phase = p.omega * this.t;
     const hCircadian = p.h0 + p.amp * Math.cos(phase);
     const sqDt = Math.sqrt(safeDt);
 
+    if (this.presetRemaining > 0) {
+      this.presetRemaining = Math.max(0, this.presetRemaining - safeDt);
+      if (this.presetRemaining === 0) {
+        this.activePreset = "NONE";
+      }
+    }
+
+    if (this.activePreset === "KNOT_SEVER_QUARANTINE") {
+      this.applyKnotSevering();
+    }
+
     const quarantineBoost =
       p.autoQuarantineClamp && this.custody === "Q_QUARANTINE" ? 0.35 : 0.0;
+    const maatBoost = this.activePreset === "MAAT_SUSTAIN_PUMP" ? 0.28 : 0.0;
+    const couplingScale = this.activePreset === "MAAT_SUSTAIN_PUMP" ? 1.3 : 1.0;
 
     for (let y = 0; y < ROWS; y++) {
       for (let x = 0; x < COLS; x++) {
@@ -244,19 +324,35 @@ export class LatticeSim {
         const yo = y + 1 < ROWS ? idx(x, y + 1) : -1;
 
         for (const j of [xi, xo, yi, yo]) {
-          if (j < 0) continue;
-          const g = gap(V[i], V[j], p);
+          if (j < 0 || quarantined[i] || quarantined[j]) continue;
+          const g = gap(V[i], V[j], p) * couplingScale;
           couple += g * (V[j] - V[i]);
         }
 
-        const localDrive = target[i] < 0 ? hCircadian - quarantineBoost : -hCircadian;
+        let uHeka = 0;
+        if (this.activePreset === "REN_RESONANT_LOCK" && !quarantined[i]) {
+          const eigenHarmonic =
+            0.35 *
+            Math.abs(this.eigenAddress[i]) *
+            Math.cos(phase + this.eigenAddress[i] * Math.PI);
+          const attractorPull = 0.65 * (target[i] - V[i]);
+          uHeka = eigenHarmonic + attractorPull;
+        } else if (this.activePreset === "MAAT_SUSTAIN_PUMP" && !quarantined[i]) {
+          uHeka = 0.22 * (target[i] - V[i]);
+        }
+
+        const localDrive =
+          target[i] < 0
+            ? hCircadian - quarantineBoost - maatBoost
+            : -hCircadian + quarantineBoost + maatBoost;
 
         const dv =
           (p.alpha * V[i] -
             p.beta * V[i] * V[i] * V[i] +
             localDrive +
             p.gamma * M[i] +
-            couple) /
+            couple +
+            uHeka) /
           Math.max(0.1, p.tauV);
 
         const dm =
@@ -293,6 +389,7 @@ export class LatticeSim {
     let meanV = 0;
     let meanM = 0;
     let alignedCount = 0;
+    let quarantinedCount = 0;
 
     const quadDrift = new Float64Array(4);
     const quadCount = new Float64Array(4);
@@ -300,6 +397,7 @@ export class LatticeSim {
     for (let y = 0; y < ROWS; y++) {
       for (let x = 0; x < COLS; x++) {
         const i = idx(x, y);
+        if (this.quarantined[i]) quarantinedCount++;
         const ev = (this.V[i] - this.target[i]) * 0.5;
         const em = (this.M[i] - this.target[i]) * 0.5;
         const cellDrift = 0.65 * ev * ev + 0.35 * em * em;
@@ -356,11 +454,17 @@ export class LatticeSim {
       else if (this.coherentStreak < 28) this.custody = "Q4_AUDITED";
       else {
         this.custody = "Q5_SEALED";
-        if (!this.capsuleHash && !this.sealingInFlight && typeof crypto !== "undefined" && crypto.subtle) {
+        if (
+          !this.capsuleHash &&
+          !this.sealingInFlight &&
+          typeof crypto !== "undefined" &&
+          crypto.subtle
+        ) {
           this.sealingInFlight = true;
           void computeSigillumSha256({
             kernel: "Lumen-Hoshi-CUC-32",
             scenario: this.scenario,
+            activePreset: this.activePreset,
             t: Number(this.t.toFixed(2)),
             drift: Number(drift.toFixed(6)),
             lambda2: Number(this.lambda2.toFixed(6)),
@@ -418,9 +522,14 @@ export class LatticeSim {
       tripped,
       reason,
       activeRunes,
+      activePreset: this.activePreset,
+      presetRemaining: this.presetRemaining,
+      hekaStage: this.resolveHekaStage(),
+      quarantinedCount,
     };
   }
   conductance(i: number, j: number): number {
+    if (this.quarantined[i] || this.quarantined[j]) return 0;
     return gap(this.V[i], this.V[j], this.params);
   }
 
@@ -433,11 +542,11 @@ export class LatticeSim {
         const i = idx(x, y);
         if (x + 1 < COLS) {
           edges++;
-          if (gap(this.V[i], this.V[idx(x + 1, y)], this.params) > thr) open++;
+          if (this.conductance(i, idx(x + 1, y)) > thr) open++;
         }
         if (y + 1 < ROWS) {
           edges++;
-          if (gap(this.V[i], this.V[idx(x, y + 1)], this.params) > thr) open++;
+          if (this.conductance(i, idx(x, y + 1)) > thr) open++;
         }
       }
     }
@@ -496,7 +605,10 @@ function applyL(x: Float64Array, out: Float64Array, sim: LatticeSim): void {
       if (xx + 1 < COLS) nbs.push(idx(xx + 1, y));
       if (y > 0) nbs.push(idx(xx, y - 1));
       if (y + 1 < ROWS) nbs.push(idx(xx, y + 1));
-      for (const j of nbs) acc += gap(V[i], V[j], p) * (x[i] - x[j]);
+      for (const j of nbs) {
+        if (sim.quarantined[i] || sim.quarantined[j]) continue;
+        acc += gap(V[i], V[j], p) * (x[i] - x[j]);
+      }
       out[i] = acc;
     }
   }
@@ -530,7 +642,12 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function cellAt(px: number, py: number, w: number, h: number): { x: number; y: number } | null {
+export function cellAt(
+  px: number,
+  py: number,
+  w: number,
+  h: number,
+): { x: number; y: number } | null {
   const pad = 18;
   const gw = w - pad * 2;
   const gh = h - pad * 2;
