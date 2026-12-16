@@ -1076,18 +1076,6 @@ function mix(a: Array<number>, b: Array<number>, t: number): Array<number> {
   );
 }
 
-function mix(
-  a: [number, number, number],
-  b: [number, number, number],
-  t: number,
-): [number, number, number] {
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * t),
-    Math.round(a[1] + (b[1] - a[1]) * t),
-    Math.round(a[2] + (b[2] - a[2]) * t),
-  ];
-}
-
 function paintSpark(
   canvas: HTMLCanvasElement | null,
   hist: Array<{ d: number; l: number }>,
