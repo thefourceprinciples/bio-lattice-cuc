@@ -317,6 +317,10 @@ export function LatticeBench() {
         bekenstein_horizon_Ht: Number(tel.horizonRatio.toFixed(6)),
         optimal_noise_Dopt: Number(tel.dOpt.toFixed(6)),
         kramers_escape_tauEsc: Number(tel.tauEsc.toFixed(4)),
+        chromatin_error_M: Number(tel.mError.toFixed(6)),
+        restoration_half_life_h: tel.tHalfLife !== null ? Number(tel.tHalfLife.toFixed(3)) : null,
+        atp_power_now: Number(tel.atpPowerNow.toFixed(6)),
+        atp_energy_spent: Number(tel.atpEnergySpent.toFixed(4)),
         coherence_score: Number(tel.coherenceScore.toFixed(6)),
       },
       cuc_32_basis: {
