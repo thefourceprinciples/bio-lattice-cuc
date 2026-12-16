@@ -1,3 +1,8 @@
+import {
+  evaluateRuneBasis,
+  type ActiveRuneState,
+} from "./runes";
+
 export type ScenarioId = "sheet" | "wound" | "domains" | "memory" | "atp_collapse";
 
 export type CustodyState =
@@ -18,13 +23,6 @@ export type HekaPreset =
 export type HekaStage = "IDLE" | "SIA_SENSING" | "HU_COMMAND" | "HEKA_ACTUATION";
 
 export type PeerSeamSide = "left" | "right";
-
-export type RuneFlag = {
-  id: number;
-  glyph: string;
-  name: string;
-  polarity: 1 | 0 | -1;
-};
 
 export type LatticeParams = {
   alpha: number;
@@ -84,8 +82,15 @@ export type Telemetry = {
   hCrit: number;
   atpMargin: number;
   cvm: number;
+  holoCoherence: number;
   recoverability: number;
+  signedRecoverability: number;
   horizonRatio: number;
+  barrierPlus: number;
+  dNoise: number;
+  dOpt: number;
+  tauEsc: number;
+  srEfficiency: number;
   coherenceScore: number;
   openFrac: number;
   sealed: number;
@@ -96,13 +101,16 @@ export type Telemetry = {
   capsuleHash: string | null;
   tripped: boolean;
   reason: string;
-  activeRunes: Array<RuneFlag>;
+  activeRunes: Array<ActiveRuneState>;
+  merkstaveCount: number;
+  merkstavePenalty: number;
   activePreset: HekaPreset;
   presetRemaining: number;
   hekaStage: HekaStage;
   quarantinedCount: number;
   peerConnected: boolean;
 };
+
 type RNG = () => number;
 
 function mulberry32(seed: number): RNG {
@@ -136,12 +144,14 @@ export async function computeSigillumSha256(
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
+
 export class LatticeSim {
   readonly V = new Float64Array(N);
   readonly M = new Float64Array(N);
   readonly target = new Float64Array(N);
   readonly quarantined = new Uint8Array(N);
   readonly eigenAddress = new Float64Array(N);
+  readonly injectedRuneFaults = new Set<number>();
 
   params: LatticeParams;
   t = 0;
@@ -172,7 +182,6 @@ export class LatticeSim {
     }
     this.load("wound");
   }
-
   load(id: ScenarioId, seed = 7): void {
     this.scenario = id;
     this.rng = mulberry32(seed);
@@ -212,6 +221,19 @@ export class LatticeSim {
       this.lesionDisk(5.0, 4.0, 2.5, 0.65, 0.92);
     }
     this.lambda2 = this.measureLambda();
+  }
+
+  toggleRuneFault(runeId: number): void {
+    if (runeId < 0 || runeId >= 19) return;
+    if (this.injectedRuneFaults.has(runeId)) {
+      this.injectedRuneFaults.delete(runeId);
+    } else {
+      this.injectedRuneFaults.add(runeId);
+    }
+  }
+
+  clearInjectedRuneFaults(): void {
+    this.injectedRuneFaults.clear();
   }
 
   setPeerBoundary(
@@ -310,7 +332,17 @@ export class LatticeSim {
       }
     }
   }
-  computeBifurcations(): { hCrit: number; lambda2Crit: number; atpMargin: number } {
+
+  computeBifurcations(): {
+    hCrit: number;
+    lambda2Crit: number;
+    atpMargin: number;
+    barrierPlus: number;
+    dNoise: number;
+    dOpt: number;
+    tauEsc: number;
+    srEfficiency: number;
+  } {
     const p = this.params;
     const absAm = Math.max(0.1, Math.abs(p.mu - 3 * p.nu * 1.0));
     const alphaEff = Math.max(0.01, p.alpha + (p.gamma * p.kappa) / absAm);
@@ -324,9 +356,68 @@ export class LatticeSim {
     const lambda2Crit = Math.max(0.005, aV + (p.gamma * p.kappa) / absAm);
     const atpMargin = Math.abs(p.h0) - Math.abs(hCrit);
 
-    return { hCrit, lambda2Crit, atpMargin };
+    const vStar = Math.sqrt(alphaEff / Math.max(0.05, p.beta));
+    const wellDepth = (alphaEff * alphaEff) / (4 * Math.max(0.05, p.beta));
+    const hPeak = Math.abs(p.h0) + p.amp;
+    const barrierPlus = Math.max(0.012, wellDepth - 0.65 * hPeak * vStar);
+
+    const dNoise = Math.max(1e-5, (p.noiseV * p.noiseV) / (2 * Math.max(0.1, p.tauV)));
+    const tau0 = Math.max(0.15, p.tauV / (Math.SQRT2 * alphaEff));
+    const halfPeriod = Math.PI / Math.max(0.05, p.omega);
+    const logFactor = Math.max(0.35, Math.log(Math.max(1.42, halfPeriod / tau0)));
+    const dOpt = barrierPlus / logFactor;
+
+    const exponent = Math.min(18, barrierPlus / dNoise);
+    const tauEsc = tau0 * Math.exp(exponent);
+
+    const logRatio = Math.log(dNoise / Math.max(1e-4, dOpt));
+    const srEfficiency = Math.exp(-0.5 * (logRatio / 0.85) * (logRatio / 0.85));
+
+    return {
+      hCrit,
+      lambda2Crit,
+      atpMargin,
+      barrierPlus,
+      dNoise,
+      dOpt,
+      tauEsc,
+      srEfficiency,
+    };
   }
 
+  private computeHolographicCoherence(): number {
+    const p = this.params;
+    const gNorm = Math.max(0.001, p.gMax);
+    let minCutRatio = 1.0;
+
+    for (let x = 2; x < COLS - 3; x++) {
+      let disruptedWeight = 0;
+      for (let y = 0; y < ROWS; y++) {
+        const i = idx(x, y);
+        const j = idx(x + 1, y);
+        if (Math.sign(this.target[i]) !== Math.sign(this.target[j])) continue;
+        const gActual = this.conductance(i, j) / gNorm;
+        disruptedWeight += Math.max(0, 1 - gActual);
+      }
+      const ratio = disruptedWeight / ROWS;
+      if (ratio < minCutRatio) minCutRatio = ratio;
+    }
+
+    for (let y = 2; y < ROWS - 3; y++) {
+      let disruptedWeight = 0;
+      for (let x = 0; x < COLS; x++) {
+        const i = idx(x, y);
+        const j = idx(x, y + 1);
+        if (Math.sign(this.target[i]) !== Math.sign(this.target[j])) continue;
+        const gActual = this.conductance(i, j) / gNorm;
+        disruptedWeight += Math.max(0, 1 - gActual);
+      }
+      const ratio = disruptedWeight / COLS;
+      if (ratio < minCutRatio) minCutRatio = ratio;
+    }
+
+    return clamp(1 - minCutRatio, 0, 1);
+  }
   step(dt: number): void {
     const safeDt = Math.max(0.001, Math.min(0.05, Number.isFinite(dt) ? dt : 0.016));
     const p = this.params;
@@ -353,7 +444,6 @@ export class LatticeSim {
     const maatBoost = this.activePreset === "MAAT_SUSTAIN_PUMP" ? 0.28 : 0.0;
     const couplingScale = this.activePreset === "MAAT_SUSTAIN_PUMP" ? 1.3 : 1.0;
 
-    // P2P seam coupling is gated off if peer is quarantined and Cooperative Sync is armed
     const peerActive =
       this.peerEdgeV !== null && !(p.peerQuarantineSync && this.peerQuarantined);
 
@@ -372,7 +462,6 @@ export class LatticeSim {
           couple += g * (V[j] - V[i]);
         }
 
-        // Cross-tab BroadcastChannel boundary gap junction g_ij(ΔV_peer)
         if (peerActive && this.peerEdgeV && !quarantined[i]) {
           const onSeam =
             (this.peerSide === "right" && x === COLS - 1) ||
@@ -438,13 +527,23 @@ export class LatticeSim {
 
   sample(): Telemetry {
     const p = this.params;
-    const { hCrit, lambda2Crit, atpMargin } = this.computeBifurcations();
+    const {
+      hCrit,
+      lambda2Crit,
+      atpMargin,
+      barrierPlus,
+      dNoise,
+      dOpt,
+      tauEsc,
+      srEfficiency,
+    } = this.computeBifurcations();
 
     let drift = 0;
     let meanV = 0;
     let meanM = 0;
     let alignedCount = 0;
     let quarantinedCount = 0;
+    let shannonEntropy = 0;
 
     const quadDrift = new Float64Array(4);
     const quadCount = new Float64Array(4);
@@ -459,6 +558,9 @@ export class LatticeSim {
         drift += cellDrift;
         meanV += this.V[i];
         meanM += this.M[i];
+
+        const prob = clamp((this.V[i] + 1.6) / 3.2, 1e-4, 1 - 1e-4);
+        shannonEntropy += -(prob * Math.log(prob) + (1 - prob) * Math.log(1 - prob));
 
         if (Math.sign(this.V[i]) === Math.sign(this.M[i])) {
           alignedCount++;
@@ -481,24 +583,51 @@ export class LatticeSim {
       if (qd <= p.driftGate) validWitnesses++;
     }
     const recoverability = validWitnesses / 4;
-    const horizonRatio =
-      (drift / p.driftGate) * (drift / p.driftGate) * (1 + Math.max(0, -atpMargin));
+    const holoCoherence = this.computeHolographicCoherence();
 
+    const kappaW = N * Math.LN2;
+    const eTok = Math.max(1.35, 2.71828 + atpMargin * 2.0);
+    const horizonCap = kappaW * Math.log(eTok);
+    const horizonRatio = (shannonEntropy / horizonCap) * Math.pow(drift / p.driftGate, 2);
+
+    const runeEval = evaluateRuneBasis({
+      drift,
+      driftGate: p.driftGate,
+      lambda2: this.lambda2,
+      lambda2Crit,
+      atpMargin,
+      cvm,
+      recoverability,
+      tauRec: p.tauRec,
+      horizonRatio,
+      holoCoherence,
+      srEfficiency,
+      custodyQuarantined: this.custody === "Q_QUARANTINE",
+      capsuleSealed: this.capsuleHash !== null,
+      peerConnected: this.peerEdgeV !== null,
+      injectedFaults: this.injectedRuneFaults,
+    });
+    const signedRecoverability = clamp(recoverability - runeEval.merkstavePenalty, 0, 1);
     const { openFrac, sealed } = this.edgeStats();
 
-    const O = clamp(1 - drift, 0, 1);
+    const O = clamp((1 - drift) * (0.5 + 0.5 * holoCoherence), 0, 1);
     const E = clamp(atpMargin > 0 ? 1.0 : 0.45, 0, 1);
     const H = clamp((cvm + 1) * 0.5, 0, 1);
-    const X = recoverability;
+    const X = signedRecoverability;
     const coherenceScore = O * E * H * X;
 
     const driftBreached = drift > p.driftGate;
+    const horizonBreached = horizonRatio > 1.0;
     const couplingBreached = this.lambda2 < lambda2Crit && this.scenario !== "domains";
-    const recoverabilityBreached = recoverability < p.tauRec;
+    const recoverabilityBreached = signedRecoverability < p.tauRec;
     const peerBlastTripped =
       this.peerEdgeV !== null && p.peerQuarantineSync && this.peerQuarantined;
     const tripped =
-      driftBreached || couplingBreached || recoverabilityBreached || peerBlastTripped;
+      driftBreached ||
+      horizonBreached ||
+      couplingBreached ||
+      recoverabilityBreached ||
+      peerBlastTripped;
 
     if (tripped) {
       this.coherentStreak = 0;
@@ -528,7 +657,10 @@ export class LatticeSim {
             drift: Number(drift.toFixed(6)),
             lambda2: Number(this.lambda2.toFixed(6)),
             cvm: Number(cvm.toFixed(6)),
-            recoverability,
+            holoCoherence: Number(holoCoherence.toFixed(6)),
+            signedRecoverability: Number(signedRecoverability.toFixed(6)),
+            horizonRatio: Number(horizonRatio.toFixed(6)),
+            dOpt: Number(dOpt.toFixed(6)),
             coherenceScore: Number(coherenceScore.toFixed(6)),
             meanV: Number(meanV.toFixed(6)),
             meanM: Number(meanM.toFixed(6)),
@@ -547,19 +679,11 @@ export class LatticeSim {
 
     let reason = "Within CUC bounds";
     if (peerBlastTripped) reason = "Peer sheet Q_QUARANTINE blast-radius clamp";
+    else if (horizonBreached) reason = "Bekenstein Horizon H(t) > 1.00";
     else if (driftBreached && couplingBreached) reason = "Tenebris D(t) & λ₂ collapse";
     else if (driftBreached) reason = "Tenebris D(t) > 0.150";
     else if (couplingBreached) reason = "Gap-junction λ₂ < λ₂,crit";
-    else if (recoverabilityBreached) reason = "QECC R(q) < 0.50";
-
-    const activeRunes: Array<RuneFlag> = [
-      { id: 29, glyph: "ᛰ", name: "Tenebris", polarity: driftBreached ? -1 : 1 },
-      { id: 27, glyph: "ᛯ", name: "Harmonia", polarity: H >= 0.85 ? 1 : -1 },
-      { id: 28, glyph: "ᛡ", name: "Nexus", polarity: recoverability >= p.tauRec ? 1 : -1 },
-      { id: 15, glyph: "ᛉ", name: "Algiz", polarity: this.custody === "Q_QUARANTINE" ? -1 : 1 },
-      { id: 26, glyph: "ᚬ", name: "Energa", polarity: atpMargin >= 0 ? 1 : -1 },
-      { id: 31, glyph: "ᛪ", name: "Sigillum", polarity: this.capsuleHash ? 1 : 0 },
-    ];
+    else if (recoverabilityBreached) reason = "Signed QECC R_signed(q) < 0.50";
 
     return {
       t: this.t,
@@ -569,8 +693,15 @@ export class LatticeSim {
       hCrit,
       atpMargin,
       cvm,
+      holoCoherence,
       recoverability,
+      signedRecoverability,
       horizonRatio,
+      barrierPlus,
+      dNoise,
+      dOpt,
+      tauEsc,
+      srEfficiency,
       coherenceScore,
       openFrac,
       sealed,
@@ -581,7 +712,9 @@ export class LatticeSim {
       capsuleHash: this.capsuleHash,
       tripped,
       reason,
-      activeRunes,
+      activeRunes: runeEval.runes,
+      merkstaveCount: runeEval.merkstaveFaults.length,
+      merkstavePenalty: runeEval.merkstavePenalty,
       activePreset: this.activePreset,
       presetRemaining: this.presetRemaining,
       hekaStage: this.resolveHekaStage(),
@@ -589,6 +722,7 @@ export class LatticeSim {
       peerConnected: this.peerEdgeV !== null,
     };
   }
+
   conductance(i: number, j: number): number {
     if (this.quarantined[i] || this.quarantined[j]) return 0;
     return gap(this.V[i], this.V[j], this.params);
