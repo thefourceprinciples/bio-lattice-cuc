@@ -42,6 +42,10 @@ export type TimeSeriesRow = {
   kramers_escape_tauEsc: number;
   sr_efficiency: number;
   merkstave_faults: number;
+  chromatin_error_M: number;
+  restoration_half_life_h: number | string;
+  atp_power_now: number;
+  atp_energy_spent: number;
   coherence_C: number;
   mean_V: number;
   mean_M: number;
