@@ -583,7 +583,7 @@ export function LatticeBench() {
           </section>
 
           <Panel title="Bifurcation Stability Map (|h₀| vs λ₂) & Langer–Kramers Resonance">
-            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_240px]">
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_290px]">
               <div>
                 <canvas ref={phaseRef} className="h-40 w-full rounded-lg bg-bg" aria-hidden />
                 <p className="mt-1.5 font-mono text-[11px] text-muted">
