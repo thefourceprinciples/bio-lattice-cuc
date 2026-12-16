@@ -32,8 +32,16 @@ export type TimeSeriesRow = {
   atp_margin: number;
   h_crit: number;
   phase_lock_cvm: number;
+  holo_coherence_Cholo: number;
   qecc_recoverability: number;
-  horizon_ratio: number;
+  signed_recoverability_Rsigned: number;
+  bekenstein_horizon_Ht: number;
+  kramers_barrier_dE: number;
+  noise_diffusion_D: number;
+  optimal_noise_Dopt: number;
+  kramers_escape_tauEsc: number;
+  sr_efficiency: number;
+  merkstave_faults: number;
   coherence_C: number;
   mean_V: number;
   mean_M: number;
@@ -131,8 +139,16 @@ export class TimeSeriesRecorder {
       atp_margin: Number(tel.atpMargin.toFixed(6)),
       h_crit: Number(tel.hCrit.toFixed(6)),
       phase_lock_cvm: Number(tel.cvm.toFixed(6)),
+      holo_coherence_Cholo: Number(tel.holoCoherence.toFixed(6)),
       qecc_recoverability: Number(tel.recoverability.toFixed(4)),
-      horizon_ratio: Number(tel.horizonRatio.toFixed(6)),
+      signed_recoverability_Rsigned: Number(tel.signedRecoverability.toFixed(4)),
+      bekenstein_horizon_Ht: Number(tel.horizonRatio.toFixed(6)),
+      kramers_barrier_dE: Number(tel.barrierPlus.toFixed(6)),
+      noise_diffusion_D: Number(tel.dNoise.toFixed(6)),
+      optimal_noise_Dopt: Number(tel.dOpt.toFixed(6)),
+      kramers_escape_tauEsc: Number(tel.tauEsc.toFixed(4)),
+      sr_efficiency: Number(tel.srEfficiency.toFixed(6)),
+      merkstave_faults: tel.merkstaveCount,
       coherence_C: Number(tel.coherenceScore.toFixed(6)),
       mean_V: Number(tel.meanV.toFixed(6)),
       mean_M: Number(tel.meanM.toFixed(6)),
@@ -151,7 +167,7 @@ export class TimeSeriesRecorder {
 
   downloadJSON(): void {
     const payload = {
-      schema_version: "1.0.0",
+      schema_version: "2.0.0",
       kernel: "Lumen-Hoshi-CUC-32",
       exported_at: new Date().toISOString(),
       sample_count: this.rows.length,
