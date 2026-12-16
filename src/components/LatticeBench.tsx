@@ -590,18 +590,36 @@ export function LatticeBench() {
                   Dashed lines: |h_crit| ({Math.abs(tel.hCrit).toFixed(2)}) &amp; λ₂,crit ({tel.lambda2Crit.toFixed(3)}) · Teal dot: live tissue state
                 </p>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-1">
+                            <div className="grid grid-cols-2 gap-2">
                 <Readout
                   label="Kramers D / D_opt"
                   value={`${tel.dNoise.toFixed(3)} / ${tel.dOpt.toFixed(3)}`}
-                  note={`SR efficiency ${(tel.srEfficiency * 100).toFixed(0)}% · τ_esc ${tel.tauEsc > 999 ? ">999h" : `${tel.tauEsc.toFixed(1)}h`}`}
+                  note={`SR ${(tel.srEfficiency * 100).toFixed(0)}% · τ_esc ${tel.tauEsc > 999 ? ">999h" : `${tel.tauEsc.toFixed(1)}h`}`}
                   hot={tel.srEfficiency < 0.35}
                 />
                 <Readout
-                  label="Holographic C_holo & H(t)"
+                  label="Holographic C_holo"
                   value={`${tel.holoCoherence.toFixed(2)} · H=${tel.horizonRatio.toFixed(2)}`}
-                  note={`R_signed ${tel.signedRecoverability.toFixed(2)} (gate <= 1.00)`}
+                  note={`R_signed ${tel.signedRecoverability.toFixed(2)}`}
                   hot={tel.horizonRatio > 1.0 || tel.signedRecoverability < params.tauRec}
+                />
+                <Readout
+                  label="Restoration t½"
+                  value={
+                    tel.tHalfLife !== null
+                      ? `${tel.tHalfLife.toFixed(2)}h`
+                      : tel.mPeakError > 0.08
+                        ? `${Math.round(tel.restorationProgress * 100)}%`
+                        : "LOCKED"
+                  }
+                  note={`M_err ${tel.mError.toFixed(3)} / ${(tel.mPeakError * 0.5).toFixed(3)}`}
+                  hot={tel.tHalfLife === null && tel.mPeakError > 0.08 && tel.t > 12}
+                />
+                <Readout
+                  label="Cumulative ATP"
+                  value={`${tel.atpEnergySpent.toFixed(2)} J*`}
+                  note={`P_now ${tel.atpPowerNow.toFixed(3)} /h`}
+                  hot={tel.atpMargin < 0}
                 />
               </div>
             </div>
