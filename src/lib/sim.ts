@@ -91,6 +91,14 @@ export type Telemetry = {
   dOpt: number;
   tauEsc: number;
   srEfficiency: number;
+  // Restoration Half-Life & Cumulative ATP Energy
+  mError: number;
+  mPeakError: number;
+  tHalfLife: number | null;
+  restorationProgress: number;
+  atpPowerNow: number;
+  atpEnergySpent: number;
+  // Governing Law C = O * E * H * X
   coherenceScore: number;
   openFrac: number;
   sealed: number;
@@ -161,6 +169,13 @@ export class LatticeSim {
   activePreset: HekaPreset = "NONE";
   presetRemaining = 0;
 
+  // Restoration Half-Life & Cumulative ATP tracking
+  private lesionStartTime = 0;
+  private mPeakError = 0;
+  private tHalfLife: number | null = null;
+  private atpEnergySpent = 0;
+  private atpPowerNow = 0;
+
   private peerEdgeV: Array<number> | null = null;
   private peerSide: PeerSeamSide = "right";
   private peerQuarantined = false;
@@ -182,6 +197,20 @@ export class LatticeSim {
     }
     this.load("wound");
   }
+  private measureChromatinError(): number {
+    let err = 0;
+    for (let i = 0; i < N; i++) {
+      err += Math.abs(this.M[i] - this.target[i]);
+    }
+    return err / N;
+  }
+
+  private resetRestorationClock(): void {
+    this.lesionStartTime = this.t;
+    this.mPeakError = this.measureChromatinError();
+    this.tHalfLife = null;
+  }
+
   load(id: ScenarioId, seed = 7): void {
     this.scenario = id;
     this.rng = mulberry32(seed);
@@ -195,6 +224,8 @@ export class LatticeSim {
     this.presetRemaining = 0;
     this.presetDuration = 0;
     this.quarantined.fill(0);
+    this.atpEnergySpent = 0;
+    this.atpPowerNow = 0;
 
     if (id === "atp_collapse") {
       this.params = { ...this.params, h0: -0.05, amp: 0.04 };
@@ -220,6 +251,7 @@ export class LatticeSim {
     if (id === "memory") {
       this.lesionDisk(5.0, 4.0, 2.5, 0.65, 0.92);
     }
+    this.resetRestorationClock();
     this.lambda2 = this.measureLambda();
   }
 
@@ -318,6 +350,7 @@ export class LatticeSim {
         }
       }
     }
+    this.resetRestorationClock();
   }
 
   paintTarget(x: number, y: number, value: number, radius = 1.25): void {
@@ -331,6 +364,7 @@ export class LatticeSim {
         }
       }
     }
+    this.resetRestorationClock();
   }
 
   computeBifurcations(): {
@@ -447,6 +481,8 @@ export class LatticeSim {
     const peerActive =
       this.peerEdgeV !== null && !(p.peerQuarantineSync && this.peerQuarantined);
 
+    let stepPumpWork = 0;
+
     for (let y = 0; y < ROWS; y++) {
       for (let x = 0; x < COLS; x++) {
         const i = idx(x, y);
@@ -490,6 +526,9 @@ export class LatticeSim {
             ? hCircadian - quarantineBoost - maatBoost
             : -hCircadian + quarantineBoost + maatBoost;
 
+        // Instantaneous metabolic ion-pump + Heka actuation expenditure
+        stepPumpWork += Math.abs(localDrive) + 1.5 * Math.abs(uHeka);
+
         const dv =
           (p.alpha * V[i] -
             p.beta * V[i] * V[i] * V[i] +
@@ -519,12 +558,24 @@ export class LatticeSim {
     V.set(nextV);
     M.set(nextM);
     this.t += safeDt;
+
+    // Integrate ATP power (per-cell normalized metabolic rate) and cumulative energy
+    this.atpPowerNow = stepPumpWork / N;
+    this.atpEnergySpent += this.atpPowerNow * safeDt;
+
+    // Check Restoration Half-Life threshold: chromatin error <= 50% of initial peak
+    if (this.tHalfLife === null && this.mPeakError > 0.08) {
+      const currentMError = this.measureChromatinError();
+      if (currentMError <= this.mPeakError * 0.5) {
+        this.tHalfLife = Math.max(0.01, this.t - this.lesionStartTime);
+      }
+    }
+
     this.frame++;
     if (this.frame % 6 === 0) {
       this.lambda2 = this.measureLambda();
     }
   }
-
   sample(): Telemetry {
     const p = this.params;
     const {
@@ -541,6 +592,7 @@ export class LatticeSim {
     let drift = 0;
     let meanV = 0;
     let meanM = 0;
+    let mErrorSum = 0;
     let alignedCount = 0;
     let quarantinedCount = 0;
     let shannonEntropy = 0;
@@ -558,6 +610,7 @@ export class LatticeSim {
         drift += cellDrift;
         meanV += this.V[i];
         meanM += this.M[i];
+        mErrorSum += Math.abs(this.M[i] - this.target[i]);
 
         const prob = clamp((this.V[i] + 1.6) / 3.2, 1e-4, 1 - 1e-4);
         shannonEntropy += -(prob * Math.log(prob) + (1 - prob) * Math.log(1 - prob));
@@ -575,7 +628,13 @@ export class LatticeSim {
     drift /= N;
     meanV /= N;
     meanM /= N;
+    const mError = mErrorSum / N;
     const cvm = (2 * alignedCount) / N - 1;
+
+    const restorationProgress =
+      this.mPeakError > 0.08
+        ? clamp(1 - mError / this.mPeakError, 0, 1)
+        : 1.0;
 
     let validWitnesses = 0;
     for (let q = 0; q < 4; q++) {
@@ -607,6 +666,7 @@ export class LatticeSim {
       peerConnected: this.peerEdgeV !== null,
       injectedFaults: this.injectedRuneFaults,
     });
+
     const signedRecoverability = clamp(recoverability - runeEval.merkstavePenalty, 0, 1);
     const { openFrac, sealed } = this.edgeStats();
 
@@ -661,6 +721,8 @@ export class LatticeSim {
             signedRecoverability: Number(signedRecoverability.toFixed(6)),
             horizonRatio: Number(horizonRatio.toFixed(6)),
             dOpt: Number(dOpt.toFixed(6)),
+            tHalfLife: this.tHalfLife !== null ? Number(this.tHalfLife.toFixed(3)) : null,
+            atpEnergySpent: Number(this.atpEnergySpent.toFixed(4)),
             coherenceScore: Number(coherenceScore.toFixed(6)),
             meanV: Number(meanV.toFixed(6)),
             meanM: Number(meanM.toFixed(6)),
@@ -676,7 +738,6 @@ export class LatticeSim {
         }
       }
     }
-
     let reason = "Within CUC bounds";
     if (peerBlastTripped) reason = "Peer sheet Q_QUARANTINE blast-radius clamp";
     else if (horizonBreached) reason = "Bekenstein Horizon H(t) > 1.00";
@@ -702,6 +763,12 @@ export class LatticeSim {
       dOpt,
       tauEsc,
       srEfficiency,
+      mError,
+      mPeakError: this.mPeakError,
+      tHalfLife: this.tHalfLife,
+      restorationProgress,
+      atpPowerNow: this.atpPowerNow,
+      atpEnergySpent: this.atpEnergySpent,
       coherenceScore,
       openFrac,
       sealed,
