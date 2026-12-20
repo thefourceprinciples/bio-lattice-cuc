@@ -1,8 +1,10 @@
-import type { CustodyState, HekaPreset, Telemetry } from "./sim";
+import { ROWS, type CustodyState, type HekaPreset, type Telemetry } from "./sim";
 
 export type PeerPacket = {
-  kind?: "STATE";
+  kind: "STATE";
   senderId: string;
+  sessionNonce: string;
+  seq: number;
   scenario: string;
   custody: CustodyState;
   coherenceScore: number;
@@ -15,6 +17,8 @@ export type PeerPacket = {
 export type HekaCommandPacket = {
   kind: "HEKA_CMD";
   senderId: string;
+  sessionNonce: string;
+  seq: number;
   preset: Exclude<HekaPreset, "NONE">;
   durationSec: number;
   timestamp: number;
@@ -22,10 +26,260 @@ export type HekaCommandPacket = {
 
 type MeshMessage = PeerPacket | HekaCommandPacket;
 
+const VALID_CUSTODY_STATES = new Set<CustodyState>([
+  "Q0_HYPOTHESIS",
+  "Q1_PARSED",
+  "Q2_WITNESSED",
+  "Q3_CONSENSUS",
+  "Q4_AUDITED",
+  "Q5_SEALED",
+  "Q_QUARANTINE",
+]);
+
+const VALID_HEKA_PRESETS = new Set<Exclude<HekaPreset, "NONE">>([
+  "MAAT_SUSTAIN_PUMP",
+  "REN_RESONANT_LOCK",
+  "KNOT_SEVER_QUARANTINE",
+]);
+
+const MAX_PACKET_AGE_MS = 2500;
+const MAX_CLOCK_SKEW_MS = 500;
+const MIN_HEKA_DURATION_SEC = 0.5;
+const MAX_HEKA_DURATION_SEC = 10.0;
+
+function isValidSenderId(id: unknown): id is string {
+  return typeof id === "string" && /^SHEET-[A-Z0-9]{4,12}$/.test(id);
+}
+
+function isValidNonce(nonce: unknown): nonce is string {
+  return typeof nonce === "string" && /^[a-f0-9]{16,64}$/i.test(nonce);
+}
+
+function isValidTimestamp(ts: unknown): ts is number {
+  if (typeof ts !== "number" || !Number.isFinite(ts)) return false;
+  const now = Date.now();
+  return ts >= now - MAX_PACKET_AGE_MS && ts <= now + MAX_CLOCK_SKEW_MS;
+}
+
+function isValidEdgeArray(arr: unknown): arr is Array<number> {
+  if (!Array.isArray(arr) || arr.length !== ROWS) return false;
+  for (let i = 0; i < arr.length; i++) {
+    const v = arr[i];
+    if (typeof v !== "number" || !Number.isFinite(v) || Math.abs(v) > 2.0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function generateSessionNonce(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return (
+    Math.random().toString(16).slice(2, 10) +
+    Math.random().toString(16).slice(2, 10) +
+    Math.random().toString(16).slice(2, 10)
+  );
+}
+
+export class SheetMeshBridge {
+  readonly nodeId: string;
+  private readonly sessionNonce: string;
+  private outboundSeq = 0;
+  private channel: BroadcastChannel | null = null;
+  private peers = new Map<string, PeerPacket>();
+  private peerSessions = new Map<string, { nonce: string; lastSeq: number }>();
+  private rejectedPackets = 0;
+  private onPeerUpdate: (peers: Array<PeerPacket>) => void;
+  private onRemoteHeka?: (preset: Exclude<HekaPreset, "NONE">, durationSec: number) => void;
+
+  constructor(
+    onPeerUpdate: (peers: Array<PeerPacket>) => void,
+    onRemoteHeka?: (preset: Exclude<HekaPreset, "NONE">, durationSec: number) => void,
+  ) {
+    this.nodeId = `SHEET-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    this.sessionNonce = generateSessionNonce();
+    this.onPeerUpdate = onPeerUpdate;
+    this.onRemoteHeka = onRemoteHeka;
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      this.channel = new BroadcastChannel("bio-lattice-cuc-32");
+      this.channel.onmessage = (ev: MessageEvent<unknown>) => {
+        this.handleMessage(ev.data);
+      };
+    }
+  }
+
+  private validateAndAdvanceReplayWindow(
+    senderId: string,
+    sessionNonce: string,
+    seq: number,
+  ): boolean {
+    if (!Number.isInteger(seq) || seq <= 0) return false;
+    const prior = this.peerSessions.get(senderId);
+    if (!prior) {
+      this.peerSessions.set(senderId, { nonce: sessionNonce, lastSeq: seq });
+      return true;
+    }
+    if (prior.nonce !== sessionNonce) {
+      this.peerSessions.set(senderId, { nonce: sessionNonce, lastSeq: seq });
+      return true;
+    }
+    if (seq <= prior.lastSeq) {
+      return false;
+    }
+    prior.lastSeq = seq;
+    return true;
+  }
+
+  private handleMessage(raw: unknown): void {
+    if (!raw || typeof raw !== "object") {
+      this.rejectedPackets++;
+      return;
+    }
+    const msg = raw as Partial<MeshMessage>;
+    if (!isValidSenderId(msg.senderId) || msg.senderId === this.nodeId) return;
+    if (!isValidNonce(msg.sessionNonce) || !isValidTimestamp(msg.timestamp)) {
+      this.rejectedPackets++;
+      return;
+    }
+    if (typeof msg.seq !== "number") {
+      this.rejectedPackets++;
+      return;
+    }
+
+    if (msg.kind === "HEKA_CMD") {
+      if (
+        !msg.preset ||
+        !VALID_HEKA_PRESETS.has(msg.preset) ||
+        typeof msg.durationSec !== "number" ||
+        !Number.isFinite(msg.durationSec)
+      ) {
+        this.rejectedPackets++;
+        return;
+      }
+      const peerState = this.peers.get(msg.senderId);
+      if (peerState && peerState.custody === "Q_QUARANTINE") {
+        this.rejectedPackets++;
+        return;
+      }
+      if (!this.validateAndAdvanceReplayWindow(msg.senderId, msg.sessionNonce, msg.seq)) {
+        this.rejectedPackets++;
+        return;
+      }
+      const boundedDuration = Math.max(
+        MIN_HEKA_DURATION_SEC,
+        Math.min(MAX_HEKA_DURATION_SEC, msg.durationSec),
+      );
+      this.onRemoteHeka?.(msg.preset, boundedDuration);
+      return;
+    }
+
+    if (msg.kind === "STATE") {
+      if (
+        typeof msg.scenario !== "string" ||
+        msg.scenario.length === 0 ||
+        msg.scenario.length > 32 ||
+        !msg.custody ||
+        !VALID_CUSTODY_STATES.has(msg.custody) ||
+        typeof msg.coherenceScore !== "number" ||
+        !Number.isFinite(msg.coherenceScore) ||
+        msg.coherenceScore < 0 ||
+        msg.coherenceScore > 1 ||
+        typeof msg.drift !== "number" ||
+        !Number.isFinite(msg.drift) ||
+        msg.drift < 0 ||
+        !isValidEdgeArray(msg.rightEdgeV) ||
+        !isValidEdgeArray(msg.leftEdgeV)
+      ) {
+        this.rejectedPackets++;
+        return;
+      }
+      if (!this.validateAndAdvanceReplayWindow(msg.senderId, msg.sessionNonce, msg.seq)) {
+        this.rejectedPackets++;
+        return;
+      }
+      this.peers.set(msg.senderId, msg as PeerPacket);
+      this.pruneStale();
+      return;
+    }
+
+    this.rejectedPackets++;
+  }
+
+  broadcast(
+    packet: Omit<PeerPacket, "kind" | "senderId" | "sessionNonce" | "seq" | "timestamp">,
+  ): void {
+    if (!this.channel) return;
+    if (!isValidEdgeArray(packet.rightEdgeV) || !isValidEdgeArray(packet.leftEdgeV)) {
+      return;
+    }
+    this.outboundSeq += 1;
+    const msg: PeerPacket = {
+      ...packet,
+      kind: "STATE",
+      senderId: this.nodeId,
+      sessionNonce: this.sessionNonce,
+      seq: this.outboundSeq,
+      timestamp: Date.now(),
+    };
+    this.channel.postMessage(msg);
+    this.pruneStale();
+  }
+
+  broadcastHeka(preset: Exclude<HekaPreset, "NONE">, durationSec = 4.5): void {
+    if (!this.channel || !VALID_HEKA_PRESETS.has(preset)) return;
+    const boundedDuration = Math.max(
+      MIN_HEKA_DURATION_SEC,
+      Math.min(MAX_HEKA_DURATION_SEC, Number.isFinite(durationSec) ? durationSec : 4.5),
+    );
+    this.outboundSeq += 1;
+    const cmd: HekaCommandPacket = {
+      kind: "HEKA_CMD",
+      senderId: this.nodeId,
+      sessionNonce: this.sessionNonce,
+      seq: this.outboundSeq,
+      preset,
+      durationSec: boundedDuration,
+      timestamp: Date.now(),
+    };
+    this.channel.postMessage(cmd);
+  }
+
+  getActivePeers(): Array<PeerPacket> {
+    this.pruneStale();
+    return Array.from(this.peers.values());
+  }
+
+  getRejectedPacketCount(): number {
+    return this.rejectedPackets;
+  }
+
+  private pruneStale(): void {
+    const cutoff = Date.now() - MAX_PACKET_AGE_MS;
+    for (const [id, pkt] of this.peers.entries()) {
+      if (pkt.timestamp < cutoff) {
+        this.peers.delete(id);
+        this.peerSessions.delete(id);
+      }
+    }
+    this.onPeerUpdate(Array.from(this.peers.values()));
+  }
+
+  close(): void {
+    this.channel?.close();
+  }
+}
 export type TimeSeriesRow = {
   t_hours: number;
+  frame: number;
   scenario: string;
   custody: CustodyState;
+  invariant_lock_ok: boolean;
   drift_Dt: number;
   fiedler_lambda2: number;
   lambda2_crit: number;
@@ -53,78 +307,6 @@ export type TimeSeriesRow = {
   sigillum_sha256: string;
 };
 
-export class SheetMeshBridge {
-  readonly nodeId: string;
-  private channel: BroadcastChannel | null = null;
-  private peers = new Map<string, PeerPacket>();
-  private onPeerUpdate: (peers: Array<PeerPacket>) => void;
-  private onRemoteHeka?: (preset: Exclude<HekaPreset, "NONE">, durationSec: number) => void;
-
-  constructor(
-    onPeerUpdate: (peers: Array<PeerPacket>) => void,
-    onRemoteHeka?: (preset: Exclude<HekaPreset, "NONE">, durationSec: number) => void,
-  ) {
-    this.nodeId = `SHEET-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-    this.onPeerUpdate = onPeerUpdate;
-    this.onRemoteHeka = onRemoteHeka;
-    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-      this.channel = new BroadcastChannel("bio-lattice-cuc-32");
-      this.channel.onmessage = (ev: MessageEvent<MeshMessage>) => {
-        const msg = ev.data;
-        if (!msg || msg.senderId === this.nodeId) return;
-        if (msg.kind === "HEKA_CMD") {
-          this.onRemoteHeka?.(msg.preset, msg.durationSec);
-          return;
-        }
-        this.peers.set(msg.senderId, msg);
-        this.pruneStale();
-      };
-    }
-  }
-
-  broadcast(packet: Omit<PeerPacket, "kind" | "senderId" | "timestamp">): void {
-    if (!this.channel) return;
-    this.channel.postMessage({
-      ...packet,
-      kind: "STATE",
-      senderId: this.nodeId,
-      timestamp: Date.now(),
-    });
-    this.pruneStale();
-  }
-
-  broadcastHeka(preset: Exclude<HekaPreset, "NONE">, durationSec = 4.5): void {
-    if (!this.channel) return;
-    const cmd: HekaCommandPacket = {
-      kind: "HEKA_CMD",
-      senderId: this.nodeId,
-      preset,
-      durationSec,
-      timestamp: Date.now(),
-    };
-    this.channel.postMessage(cmd);
-  }
-
-  getActivePeers(): Array<PeerPacket> {
-    this.pruneStale();
-    return Array.from(this.peers.values());
-  }
-
-  private pruneStale(): void {
-    const cutoff = Date.now() - 2500;
-    for (const [id, pkt] of this.peers.entries()) {
-      if (pkt.timestamp < cutoff) {
-        this.peers.delete(id);
-      }
-    }
-    this.onPeerUpdate(Array.from(this.peers.values()));
-  }
-
-  close(): void {
-    this.channel?.close();
-  }
-}
-
 export class TimeSeriesRecorder {
   private rows = new Array<TimeSeriesRow>();
   private maxRows = 5000;
@@ -135,8 +317,10 @@ export class TimeSeriesRecorder {
     }
     this.rows.push({
       t_hours: Number(tel.t.toFixed(3)),
+      frame: tel.frame,
       scenario,
       custody: tel.custody,
+      invariant_lock_ok: tel.invariantLockOk,
       drift_Dt: Number(tel.drift.toFixed(6)),
       fiedler_lambda2: Number(tel.lambda2.toFixed(6)),
       lambda2_crit: Number(tel.lambda2Crit.toFixed(6)),
@@ -175,7 +359,7 @@ export class TimeSeriesRecorder {
 
   downloadJSON(): void {
     const payload = {
-      schema_version: "2.0.0",
+      schema_version: "2.1.0",
       kernel: "Lumen-Hoshi-CUC-32",
       exported_at: new Date().toISOString(),
       sample_count: this.rows.length,
