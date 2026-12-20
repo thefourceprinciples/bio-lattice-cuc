@@ -57,11 +57,13 @@ const HEKA_ACTIONS: Array<{
 
 const EMPTY: Telemetry = {
   t: 0,
+  frame: 0,
   drift: 0,
   lambda2: 0,
   lambda2Crit: 0.045,
   hCrit: -0.18,
   atpMargin: 0.04,
+  invariantLockOk: true,
   cvm: 1,
   holoCoherence: 1,
   recoverability: 1,
@@ -202,7 +204,7 @@ export function LatticeBench() {
     const frame = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      if (runningRef.current) sim.step(Math.min(0.05, dt));
+      if (runningRef.current) sim.advance(elapsedSec);
       draw();
       ui += dt;
       if (ui > 0.12) {
