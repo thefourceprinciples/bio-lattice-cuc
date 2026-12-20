@@ -752,6 +752,7 @@ export class LatticeSim {
         }
       }
     }
+    }
     let reason = "Within CUC bounds";
     if (numericStateInvalid) reason = "Non-finite simulation state; fail-closed quarantine";
     else if (atpBreached) reason = "ATP reserve invariant breached";
