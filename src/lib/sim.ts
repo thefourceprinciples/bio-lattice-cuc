@@ -73,14 +73,17 @@ export const DEFAULT_PARAMS: LatticeParams = {
 export const COLS = 18;
 export const ROWS = 12;
 export const N = COLS * ROWS;
+export const FIXED_DT = 1 / 60;
 
 export type Telemetry = {
   t: number;
+  frame: number;
   drift: number;
   lambda2: number;
   lambda2Crit: number;
   hCrit: number;
   atpMargin: number;
+  invariantLockOk: boolean;
   cvm: number;
   holoCoherence: number;
   recoverability: number;
@@ -91,14 +94,12 @@ export type Telemetry = {
   dOpt: number;
   tauEsc: number;
   srEfficiency: number;
-  // Restoration Half-Life & Cumulative ATP Energy
   mError: number;
   mPeakError: number;
   tHalfLife: number | null;
   restorationProgress: number;
   atpPowerNow: number;
   atpEnergySpent: number;
-  // Governing Law C = O * E * H * X
   coherenceScore: number;
   openFrac: number;
   sealed: number;
@@ -142,10 +143,28 @@ function idx(x: number, y: number): number {
   return y * COLS + x;
 }
 
+function canonicalizeValue(value: unknown): unknown {
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new Error("Non-finite numeric value cannot be sealed in sigillum");
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  const record = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort()) {
+    sorted[key] = canonicalizeValue(record[key]);
+  }
+  return sorted;
+}
+
 export async function computeSigillumSha256(
   payload: Record<string, unknown>,
 ): Promise<string> {
-  const canonical = JSON.stringify(payload, Object.keys(payload).sort());
+  const canonical = JSON.stringify(canonicalizeValue(payload));
   const bytes = new TextEncoder().encode(canonical);
   const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hashBuffer))
@@ -169,7 +188,6 @@ export class LatticeSim {
   activePreset: HekaPreset = "NONE";
   presetRemaining = 0;
 
-  // Restoration Half-Life & Cumulative ATP tracking
   private lesionStartTime = 0;
   private mPeakError = 0;
   private tHalfLife: number | null = null;
@@ -184,6 +202,8 @@ export class LatticeSim {
   private rng: RNG = mulberry32(1);
   private lambda2 = 0.08;
   private frame = 0;
+  private lastSampledFrame = -1;
+  private stepAccumulator = 0;
   private coherentStreak = 0;
 
   constructor(params: LatticeParams = DEFAULT_PARAMS) {
@@ -216,6 +236,8 @@ export class LatticeSim {
     this.rng = mulberry32(seed);
     this.t = 0;
     this.frame = 0;
+    this.lastSampledFrame = -1;
+    this.stepAccumulator = 0;
     this.coherentStreak = 0;
     this.custody = "Q0_HYPOTHESIS";
     this.capsuleHash = null;
@@ -452,8 +474,21 @@ export class LatticeSim {
 
     return clamp(1 - minCutRatio, 0, 1);
   }
-  step(dt: number): void {
-    const safeDt = Math.max(0.001, Math.min(0.05, Number.isFinite(dt) ? dt : 0.016));
+
+  advance(elapsedSec: number): number {
+    const safeElapsed = Math.max(0, Math.min(0.25, Number.isFinite(elapsedSec) ? elapsedSec : 0));
+    this.stepAccumulator += safeElapsed;
+    let stepsTaken = 0;
+    while (this.stepAccumulator >= FIXED_DT && stepsTaken < 16) {
+      this.step(FIXED_DT);
+      this.stepAccumulator -= FIXED_DT;
+      stepsTaken++;
+    }
+    return stepsTaken;
+  }
+
+  step(dt: number = FIXED_DT): void {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.05, dt) : FIXED_DT;
     const p = this.params;
     const { V, M, target, quarantined } = this;
     const nextV = new Float64Array(N);
@@ -526,7 +561,6 @@ export class LatticeSim {
             ? hCircadian - quarantineBoost - maatBoost
             : -hCircadian + quarantineBoost + maatBoost;
 
-        // Instantaneous metabolic ion-pump + Heka actuation expenditure
         stepPumpWork += Math.abs(localDrive) + 1.5 * Math.abs(uHeka);
 
         const dv =
@@ -559,11 +593,9 @@ export class LatticeSim {
     M.set(nextM);
     this.t += safeDt;
 
-    // Integrate ATP power (per-cell normalized metabolic rate) and cumulative energy
     this.atpPowerNow = stepPumpWork / N;
     this.atpEnergySpent += this.atpPowerNow * safeDt;
 
-    // Check Restoration Half-Life threshold: chromatin error <= 50% of initial peak
     if (this.tHalfLife === null && this.mPeakError > 0.08) {
       const currentMError = this.measureChromatinError();
       if (currentMError <= this.mPeakError * 0.5) {
@@ -576,6 +608,7 @@ export class LatticeSim {
       this.lambda2 = this.measureLambda();
     }
   }
+
   sample(): Telemetry {
     const p = this.params;
     const {
@@ -666,7 +699,6 @@ export class LatticeSim {
       peerConnected: this.peerEdgeV !== null,
       injectedFaults: this.injectedRuneFaults,
     });
-
     const signedRecoverability = clamp(recoverability - runeEval.merkstavePenalty, 0, 1);
     const { openFrac, sealed } = this.edgeStats();
 
@@ -676,24 +708,41 @@ export class LatticeSim {
     const X = signedRecoverability;
     const coherenceScore = O * E * H * X;
 
+    // CUC-02: Enforce ATP reserve safety invariant and rune invariantLockOk directly in custody gate
+    const nonFiniteDetected =
+      !Number.isFinite(drift) ||
+      !Number.isFinite(this.lambda2) ||
+      !Number.isFinite(atpMargin) ||
+      !Number.isFinite(horizonRatio) ||
+      !Number.isFinite(signedRecoverability);
+    const atpBreached = !Number.isFinite(atpMargin) || atpMargin < 0;
+    const invariantLockBreached = !runeEval.invariantLockOk;
     const driftBreached = drift > p.driftGate;
     const horizonBreached = horizonRatio > 1.0;
     const couplingBreached = this.lambda2 < lambda2Crit && this.scenario !== "domains";
     const recoverabilityBreached = signedRecoverability < p.tauRec;
     const peerBlastTripped =
       this.peerEdgeV !== null && p.peerQuarantineSync && this.peerQuarantined;
+
     const tripped =
+      nonFiniteDetected ||
+      atpBreached ||
+      invariantLockBreached ||
       driftBreached ||
       horizonBreached ||
       couplingBreached ||
       recoverabilityBreached ||
       peerBlastTripped;
 
+    // CUC-04: Advance custody streak only when new simulation frames have executed
+    const hasAdvancedFrame = this.frame > this.lastSampledFrame;
+    this.lastSampledFrame = this.frame;
+
     if (tripped) {
       this.coherentStreak = 0;
       this.custody = "Q_QUARANTINE";
       this.capsuleHash = null;
-    } else {
+    } else if (hasAdvancedFrame) {
       this.coherentStreak++;
       if (this.coherentStreak < 4) this.custody = "Q1_PARSED";
       else if (this.coherentStreak < 10) this.custody = "Q2_WITNESSED";
@@ -709,13 +758,16 @@ export class LatticeSim {
         ) {
           this.sealingInFlight = true;
           void computeSigillumSha256({
+            schemaVersion: "CUC-SIGILLUM-V2",
             kernel: "Lumen-Hoshi-CUC-32",
             scenario: this.scenario,
             activePreset: this.activePreset,
             peerConnected: this.peerEdgeV !== null,
-            t: Number(this.t.toFixed(2)),
+            frame: this.frame,
+            t: Number(this.t.toFixed(4)),
             drift: Number(drift.toFixed(6)),
             lambda2: Number(this.lambda2.toFixed(6)),
+            atpMargin: Number(atpMargin.toFixed(6)),
             cvm: Number(cvm.toFixed(6)),
             holoCoherence: Number(holoCoherence.toFixed(6)),
             signedRecoverability: Number(signedRecoverability.toFixed(6)),
@@ -738,8 +790,12 @@ export class LatticeSim {
         }
       }
     }
+
     let reason = "Within CUC bounds";
-    if (peerBlastTripped) reason = "Peer sheet Q_QUARANTINE blast-radius clamp";
+    if (nonFiniteDetected) reason = "OBS-NUMERIC: -ᛉ Algiz Merkstave — non-finite state";
+    else if (peerBlastTripped) reason = "Peer sheet Q_QUARANTINE blast-radius clamp";
+    else if (atpBreached) reason = "Metabolic ATP margin < 0 (h₀ inside h_crit)";
+    else if (invariantLockBreached) reason = "CUC-32 invariant rune lock breach";
     else if (horizonBreached) reason = "Bekenstein Horizon H(t) > 1.00";
     else if (driftBreached && couplingBreached) reason = "Tenebris D(t) & λ₂ collapse";
     else if (driftBreached) reason = "Tenebris D(t) > 0.150";
@@ -748,11 +804,13 @@ export class LatticeSim {
 
     return {
       t: this.t,
+      frame: this.frame,
       drift,
       lambda2: this.lambda2,
       lambda2Crit,
       hCrit,
       atpMargin,
+      invariantLockOk: runeEval.invariantLockOk,
       cvm,
       holoCoherence,
       recoverability,
@@ -828,7 +886,7 @@ export class LatticeSim {
     }
     normalize(x);
     let lmax = 1;
-    for (let k = 0; k < 8; k++) {
+    for (let k = 0; k < 24; k++) {
       applyL(x, y, this);
       lmax = Math.max(1e-4, rayleigh(x, y));
       normalize(y);
@@ -837,8 +895,14 @@ export class LatticeSim {
     for (let i = 0; i < n; i++) x[i] = (i % 7) - 3 + ((i * 3) % 5);
     center(x);
     normalize(x);
-    for (let k = 0; k < 12; k++) {
+    let prevEst = 0;
+    for (let k = 0; k < 48; k++) {
       applyL(x, y, this);
+      const est = Math.max(0, rayleigh(x, y));
+      if (k > 8 && Math.abs(est - prevEst) < 1e-6) {
+        return est;
+      }
+      prevEst = est;
       for (let i = 0; i < n; i++) z[i] = lmax * x[i] - y[i];
       center(z);
       normalize(z);
