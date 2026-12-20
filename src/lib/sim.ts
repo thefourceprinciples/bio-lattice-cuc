@@ -441,7 +441,7 @@ export class LatticeSim {
     };
   }
 
-  private computeHolographicCoherence(): number {
+    private computeSelectedCutCoherence(): number {
     const p = this.params;
     const gNorm = Math.max(0.001, p.gMax);
     let minCutRatio = 1.0;
@@ -675,7 +675,7 @@ export class LatticeSim {
       if (qd <= p.driftGate) validWitnesses++;
     }
     const recoverability = validWitnesses / 4;
-    const holoCoherence = this.computeHolographicCoherence();
+    const holoCoherence = this.computeSelectedCutCoherence();
 
     const kappaW = N * Math.LN2;
     const eTok = Math.max(1.35, 2.71828 + atpMargin * 2.0);
