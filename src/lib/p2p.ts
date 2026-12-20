@@ -215,7 +215,8 @@ export class SheetMeshBridge {
         return;
       }
       if (msg.custody === "Q_QUARANTINE") {
-        this.quarantinedSenders.add(msg.senderId);
+        this.quarantineSender(msg.senderId);
+        return;
       }
       this.peers.set(msg.senderId, msg as PeerPacket);
       this.pruneStale();
