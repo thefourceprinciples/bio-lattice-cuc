@@ -202,7 +202,8 @@ export function LatticeBench() {
     };
 
     const frame = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const elapsedSec = Math.max(0, (now - last) / 1000);
+      const dt = Math.min(0.05, elapsedSec);
       last = now;
       if (runningRef.current) sim.advance(elapsedSec);
       draw();
