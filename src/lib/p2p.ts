@@ -86,7 +86,6 @@ function generateSessionNonce(): string {
     Math.random().toString(16).slice(2, 10)
   );
 }
-
 export class SheetMeshBridge {
   readonly nodeId: string;
   private readonly sessionNonce: string;
@@ -94,6 +93,7 @@ export class SheetMeshBridge {
   private channel: BroadcastChannel | null = null;
   private peers = new Map<string, PeerPacket>();
   private peerSessions = new Map<string, { nonce: string; lastSeq: number }>();
+  private quarantinedSenders = new Set<string>();
   private rejectedPackets = 0;
   private onPeerUpdate: (peers: Array<PeerPacket>) => void;
   private onRemoteHeka?: (preset: Exclude<HekaPreset, "NONE">, durationSec: number) => void;
@@ -125,11 +125,7 @@ export class SheetMeshBridge {
       this.peerSessions.set(senderId, { nonce: sessionNonce, lastSeq: seq });
       return true;
     }
-    if (prior.nonce !== sessionNonce) {
-      this.peerSessions.set(senderId, { nonce: sessionNonce, lastSeq: seq });
-      return true;
-    }
-    if (seq <= prior.lastSeq) {
+    if (prior.nonce !== sessionNonce || seq <= prior.lastSeq) {
       return false;
     }
     prior.lastSeq = seq;
@@ -143,6 +139,12 @@ export class SheetMeshBridge {
     }
     const msg = raw as Partial<MeshMessage>;
     if (!isValidSenderId(msg.senderId) || msg.senderId === this.nodeId) return;
+
+    if (this.quarantinedSenders.has(msg.senderId)) {
+      this.rejectedPackets++;
+      return;
+    }
+
     if (!isValidNonce(msg.sessionNonce) || !isValidTimestamp(msg.timestamp)) {
       this.rejectedPackets++;
       return;
@@ -153,17 +155,17 @@ export class SheetMeshBridge {
     }
 
     if (msg.kind === "HEKA_CMD") {
+      const peerState = this.peers.get(msg.senderId);
+      if (!peerState || peerState.custody === "Q_QUARANTINE") {
+        this.rejectedPackets++;
+        return;
+      }
       if (
         !msg.preset ||
         !VALID_HEKA_PRESETS.has(msg.preset) ||
         typeof msg.durationSec !== "number" ||
         !Number.isFinite(msg.durationSec)
       ) {
-        this.rejectedPackets++;
-        return;
-      }
-      const peerState = this.peers.get(msg.senderId);
-      if (peerState && peerState.custody === "Q_QUARANTINE") {
         this.rejectedPackets++;
         return;
       }
@@ -196,12 +198,17 @@ export class SheetMeshBridge {
         !isValidEdgeArray(msg.rightEdgeV) ||
         !isValidEdgeArray(msg.leftEdgeV)
       ) {
+        this.quarantinedSenders.add(msg.senderId);
+        this.peers.delete(msg.senderId);
         this.rejectedPackets++;
         return;
       }
       if (!this.validateAndAdvanceReplayWindow(msg.senderId, msg.sessionNonce, msg.seq)) {
         this.rejectedPackets++;
         return;
+      }
+      if (msg.custody === "Q_QUARANTINE") {
+        this.quarantinedSenders.add(msg.senderId);
       }
       this.peers.set(msg.senderId, msg as PeerPacket);
       this.pruneStale();
@@ -210,7 +217,6 @@ export class SheetMeshBridge {
 
     this.rejectedPackets++;
   }
-
   broadcast(
     packet: Omit<PeerPacket, "kind" | "senderId" | "sessionNonce" | "seq" | "timestamp">,
   ): void {
@@ -274,6 +280,7 @@ export class SheetMeshBridge {
     this.channel?.close();
   }
 }
+
 export type TimeSeriesRow = {
   t_hours: number;
   frame: number;
