@@ -575,8 +575,12 @@ export class LatticeSim {
     if (this.frame % 6 === 0) {
       this.lambda2 = this.measureLambda();
     }
+
+    // Custody advances only on a completed simulation integration step.
+    // UI reads call sample() without advancing the state machine.
+    this.sample(true);
   }
-  sample(): Telemetry {
+  sample(advanceCustody = false): Telemetry {
     const p = this.params;
     const {
       hCrit,
@@ -682,26 +686,36 @@ export class LatticeSim {
     const recoverabilityBreached = signedRecoverability < p.tauRec;
     const peerBlastTripped =
       this.peerEdgeV !== null && p.peerQuarantineSync && this.peerQuarantined;
+    const atpBreached = !Number.isFinite(atpMargin) || atpMargin < 0;
+    const invariantLockBreached = !runeEval.invariantLockOk;
+    const numericStateInvalid = ![
+      drift, this.lambda2, lambda2Crit, atpMargin, horizonRatio,
+      signedRecoverability, cvm, holoCoherence, srEfficiency,
+    ].every(Number.isFinite);
     const tripped =
+      numericStateInvalid ||
+      atpBreached ||
+      invariantLockBreached ||
       driftBreached ||
       horizonBreached ||
       couplingBreached ||
       recoverabilityBreached ||
       peerBlastTripped;
 
-    if (tripped) {
-      this.coherentStreak = 0;
-      this.custody = "Q_QUARANTINE";
-      this.capsuleHash = null;
-    } else {
-      this.coherentStreak++;
-      if (this.coherentStreak < 4) this.custody = "Q1_PARSED";
-      else if (this.coherentStreak < 10) this.custody = "Q2_WITNESSED";
-      else if (this.coherentStreak < 18) this.custody = "Q3_CONSENSUS";
-      else if (this.coherentStreak < 28) this.custody = "Q4_AUDITED";
-      else {
-        this.custody = "Q5_SEALED";
-        if (
+    if (advanceCustody) {
+      if (tripped) {
+        this.coherentStreak = 0;
+        this.custody = "Q_QUARANTINE";
+        this.capsuleHash = null;
+      } else {
+        this.coherentStreak++;
+        if (this.coherentStreak < 4) this.custody = "Q1_PARSED";
+        else if (this.coherentStreak < 10) this.custody = "Q2_WITNESSED";
+        else if (this.coherentStreak < 18) this.custody = "Q3_CONSENSUS";
+        else if (this.coherentStreak < 28) this.custody = "Q4_AUDITED";
+        else {
+          this.custody = "Q5_SEALED";
+          if (
           !this.capsuleHash &&
           !this.sealingInFlight &&
           typeof crypto !== "undefined" &&
@@ -739,7 +753,10 @@ export class LatticeSim {
       }
     }
     let reason = "Within CUC bounds";
-    if (peerBlastTripped) reason = "Peer sheet Q_QUARANTINE blast-radius clamp";
+    if (numericStateInvalid) reason = "Non-finite simulation state; fail-closed quarantine";
+    else if (atpBreached) reason = "ATP reserve invariant breached";
+    else if (invariantLockBreached) reason = "Required CUC invariant lock is not satisfied";
+    else if (peerBlastTripped) reason = "Peer sheet Q_QUARANTINE blast-radius clamp";
     else if (horizonBreached) reason = "Bekenstein Horizon H(t) > 1.00";
     else if (driftBreached && couplingBreached) reason = "Tenebris D(t) & λ₂ collapse";
     else if (driftBreached) reason = "Tenebris D(t) > 0.150";
