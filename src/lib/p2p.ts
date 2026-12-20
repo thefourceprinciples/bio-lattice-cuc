@@ -132,32 +132,41 @@ export class SheetMeshBridge {
     return true;
   }
 
+    private quarantineSender(senderId: string): void {
+    this.quarantinedSenders.add(senderId);
+    this.peers.delete(senderId);
+    this.peerSessions.delete(senderId);
+    this.rejectedPackets++;
+    this.pruneStale();
+  }
+
   private handleMessage(raw: unknown): void {
     if (!raw || typeof raw !== "object") {
       this.rejectedPackets++;
       return;
     }
     const msg = raw as Partial<MeshMessage>;
-    if (!isValidSenderId(msg.senderId) || msg.senderId === this.nodeId) return;
+    // Ignore malformed/unrecognized sender IDs before peer state or quarantine tracking
+    if (!isValidSenderId(msg.senderId)) {
+      this.rejectedPackets++;
+      return;
+    }
+    if (msg.senderId === this.nodeId) return;
 
     if (this.quarantinedSenders.has(msg.senderId)) {
       this.rejectedPackets++;
       return;
     }
 
-    if (!isValidNonce(msg.sessionNonce) || !isValidTimestamp(msg.timestamp)) {
-      this.rejectedPackets++;
-      return;
-    }
-    if (typeof msg.seq !== "number") {
-      this.rejectedPackets++;
+    if (!isValidNonce(msg.sessionNonce) || !isValidTimestamp(msg.timestamp) || typeof msg.seq !== "number") {
+      this.quarantineSender(msg.senderId);
       return;
     }
 
     if (msg.kind === "HEKA_CMD") {
       const peerState = this.peers.get(msg.senderId);
       if (!peerState || peerState.custody === "Q_QUARANTINE") {
-        this.rejectedPackets++;
+        this.quarantineSender(msg.senderId);
         return;
       }
       if (
@@ -166,11 +175,11 @@ export class SheetMeshBridge {
         typeof msg.durationSec !== "number" ||
         !Number.isFinite(msg.durationSec)
       ) {
-        this.rejectedPackets++;
+        this.quarantineSender(msg.senderId);
         return;
       }
       if (!this.validateAndAdvanceReplayWindow(msg.senderId, msg.sessionNonce, msg.seq)) {
-        this.rejectedPackets++;
+        this.quarantineSender(msg.senderId);
         return;
       }
       const boundedDuration = Math.max(
@@ -198,13 +207,11 @@ export class SheetMeshBridge {
         !isValidEdgeArray(msg.rightEdgeV) ||
         !isValidEdgeArray(msg.leftEdgeV)
       ) {
-        this.quarantinedSenders.add(msg.senderId);
-        this.peers.delete(msg.senderId);
-        this.rejectedPackets++;
+        this.quarantineSender(msg.senderId);
         return;
       }
       if (!this.validateAndAdvanceReplayWindow(msg.senderId, msg.sessionNonce, msg.seq)) {
-        this.rejectedPackets++;
+        this.quarantineSender(msg.senderId);
         return;
       }
       if (msg.custody === "Q_QUARANTINE") {
@@ -215,7 +222,7 @@ export class SheetMeshBridge {
       return;
     }
 
-    this.rejectedPackets++;
+    this.quarantineSender(msg.senderId);
   }
   broadcast(
     packet: Omit<PeerPacket, "kind" | "senderId" | "sessionNonce" | "seq" | "timestamp">,
